@@ -1,19 +1,50 @@
-# Revisão de Xadrez — código-fonte
+# Revisão de Xadrez
 
-Espaço do Muse para revisar partidas do Lichess e do Chess.com lance a lance,
-com análise do motor Stockfish (via APIs públicas), tabuleiro interativo com
-setas/círculos desenháveis com o botão direito (como no Lichess), exploração de
-variações e anotações pessoais. Interface em preto e branco, fonte Roboto,
-peças clássicas cburnett (Colin M.L. Burnett, GFDL/BSD).
+Revise suas partidas do **Lichess** e do **Chess.com** lance a lance, com
+análise do motor Stockfish: barra de avaliação, seta do melhor lance,
+classificação de cada lance (melhor, excelente, imprecisão, erro,
+capivarada), precisão de cada lado, gráfico da partida, momentos
+decisivos, exploração de variações e setas/círculos desenháveis com o
+botão direito no tabuleiro (como no Lichess).
+
+Interface em preto e branco, fonte Roboto, peças clássicas cburnett
+(Colin M.L. Burnett, GFDL/BSD).
+
+## Como funciona
+
+- Cole o link do seu perfil ou de uma partida do Lichess/Chess.com, só o
+  seu usuário, ou um PGN. Os dados vêm das APIs públicas das plataformas —
+  sem senha e sem login.
+- O motor usa a cloud-eval do Lichess quando a posição já foi analisada e
+  o Stockfish.online (depth 14) como fallback.
+- **Sem banco de dados**: perfis salvos, partidas revisadas, análises,
+  anotações e cache de avaliações ficam no `localStorage` do navegador.
+  O servidor (route handler em `app/api/actions`) é stateless, só busca
+  dados e avaliações.
+
+## Rodar localmente
+
+```bash
+npm install
+npm run dev
+```
+
+Abra http://localhost:3000.
+
+## Publicar na Vercel
+
+1. Suba este código para um repositório no GitHub (arquivos na raiz).
+2. Na Vercel, **Add New → Project** e importe o repositório.
+3. A Vercel detecta o Next.js automaticamente — não precisa configurar
+   nada: sem variáveis de ambiente, sem banco, plano Hobby (grátis) basta.
+4. **Deploy**. Pronto.
 
 ## Estrutura
-- `client/` — React + Tailwind (tabuleiro em `client/src/Board.tsx`)
-- `server/src/actions.ts` — ações do servidor (APIs do Lichess/Chess.com, motor)
-- `server/src/schema.ts` + `drizzle/` — banco SQLite (perfis, partidas, cache de avaliações)
-- `DATA-PLAN.md` — fontes de dados testadas e decisões do projeto
 
-## Observação para rodar fora do Muse
-Este é um Space do Muse: `@hatch/space-sdk` (em `package.json`, como `file:`)
-é o runtime do Muse e não está no npm. `chess.js` e `lucide-react` também
-apontam para arquivos locais neste ambiente — troque pelos pacotes públicos do
-npm se for adaptar o projeto para rodar por conta própria.
+- `app/` — Next.js App Router (página, layout, route handler da API)
+- `components/App.tsx` — telas (inicial, perfil, revisão)
+- `components/Board.tsx` — tabuleiro interativo com setas/marcações
+- `lib/server.ts` — APIs do Lichess/Chess.com e motor (servidor)
+- `lib/api.ts` — cliente + persistência em localStorage
+- `lib/chess-utils.ts` — classificação de lances, precisão, formatação
+- `public/pieces/` — SVGs das peças cburnett

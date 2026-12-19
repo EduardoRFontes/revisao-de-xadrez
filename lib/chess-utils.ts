@@ -1,11 +1,7 @@
 import { Chess } from "chess.js";
-import type { ApiResponse } from "./api";
-import type { api } from "./api";
+import type { Evaluation, GameFull, GameSummary, Profile } from "./types";
 
-export type GameFull = ApiResponse<typeof api, "openGame">["game"];
-export type GameSummary = ApiResponse<typeof api, "getHome">["recentGames"][number];
-export type Profile = ApiResponse<typeof api, "getHome">["profiles"][number];
-export type Evaluation = NonNullable<GameFull["evals"][number]>;
+export type { Evaluation, GameFull, GameSummary, Profile };
 
 export interface MoveInfo {
   san: string;

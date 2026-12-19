@@ -1,5 +1,7 @@
+"use client";
+
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { PIECE_IMAGES, PIECE_NAMES_PT } from "./pieces";
+import { PIECE_IMAGES, PIECE_NAMES_PT } from "@/lib/pieces";
 
 const LIGHT = "#f0f0f0";
 const DARK = "#9a9a9a";

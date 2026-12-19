@@ -1,87 +1,29 @@
-// Revisão de Xadrez — server actions.
+// Revisão de Xadrez — lógica de servidor (route handlers stateless).
 //
-// Fontes reais (testadas no plano, ver DATA-PLAN.md):
+// Fontes reais:
 // - Lichess API pública: perfil, histórico NDJSON e exportação de partida.
 // - Chess.com PubAPI: perfil, stats e arquivos mensais de partidas (PGN).
 //   Link de partida avulsa usa o callback público só para identificar
 //   jogador/data e localizar o PGN no arquivo mensal oficial.
 // - Motor: cloud-eval do Lichess (posições em cache, depth alto) com
-//   fallback para Stockfish.online (depth 14). Avaliações ficam em cache
-//   permanente por FEN no banco do espaço.
+//   fallback para Stockfish.online (depth 14). Cache em memória do
+//   processo; o cache permanente fica no localStorage do cliente.
+//
+// Sem banco de dados: perfis, partidas, análises e anotações são
+// guardados no navegador do usuário (ver lib/api.ts).
 
-import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { Chess } from "chess.js";
-import * as schema from "./schema";
+import type {
+  AnalyzeChunkResult,
+  Evaluation,
+  GameFull,
+  GameSummary,
+  Platform,
+  Profile,
+  ResolveResult,
+} from "./types";
 
-const UA = { "User-Agent": "revisao-de-xadrez/1.0 (Muse space)" };
-
-// ---------- schemas compartilhados ----------
-
-const ratingSchema = z.object({
-  format: z.string(),
-  rating: z.number(),
-  games: z.number().nullable(),
-});
-
-const profileSchema = z.object({
-  id: z.number(),
-  platform: z.enum(["lichess", "chesscom"]),
-  username: z.string(),
-  displayName: z.string(),
-  title: z.string().nullable(),
-  avatarUrl: z.string().nullable(),
-  url: z.string(),
-  ratings: z.array(ratingSchema),
-  record: z
-    .object({ win: z.number(), draw: z.number(), loss: z.number() })
-    .nullable(),
-  fetchedAt: z.string(),
-});
-
-const evalSchema = z.object({
-  cp: z.number().nullable(), // centipawns, perspectiva das brancas
-  mate: z.number().nullable(), // mate em N, sinal = quem dá mate (+ brancas)
-  best: z.string().nullable(), // UCI, ex.: "e2e4"
-  pv: z.array(z.string()),
-  depth: z.number().nullable(),
-  source: z.string(), // "lichess-cloud" | "stockfish" | "terminal"
-});
-
-const gameSummarySchema = z.object({
-  id: z.number(),
-  platform: z.enum(["lichess", "chesscom", "pgn"]),
-  externalId: z.string(),
-  url: z.string().nullable(),
-  white: z.string(),
-  black: z.string(),
-  whiteRating: z.number().nullable(),
-  blackRating: z.number().nullable(),
-  result: z.string(),
-  timeClass: z.string().nullable(),
-  timeControl: z.string().nullable(),
-  opening: z.string().nullable(),
-  eco: z.string().nullable(),
-  playedAt: z.number().nullable(),
-  moves: z.array(z.string()),
-  clocks: z.array(z.number()).nullable(),
-  termination: z.string().nullable(),
-  userColor: z.enum(["white", "black"]).nullable(),
-  analyzedCount: z.number(),
-  totalPositions: z.number(),
-});
-
-const gameFullSchema = gameSummarySchema.extend({
-  pgn: z.string().nullable(),
-  note: z.string(),
-  evals: z.array(evalSchema.nullable()),
-});
-
-type ProfileOut = z.infer<typeof profileSchema>;
-type GameSummary = z.infer<typeof gameSummarySchema>;
-type GameFull = z.infer<typeof gameFullSchema>;
-type EvalOut = z.infer<typeof evalSchema>;
-type Platform = "lichess" | "chesscom";
+const UA = { "User-Agent": "revisao-de-xadrez/1.0 (Vercel app)" };
 
 interface GameData {
   platform: Platform | "pgn";
@@ -609,211 +551,13 @@ function pgnGameData(pgn: string): GameData {
   };
 }
 
-// ---------- persistência ----------
-
-async function upsertProfile(ctx: Ctx, data: ProfileData): Promise<ProfileOut> {
-  const db = ctx.db<typeof schema>();
-  const lower = data.username.toLowerCase();
-  const values = {
-    platform: data.platform,
-    username: data.username,
-    usernameLower: lower,
-    displayName: data.displayName,
-    title: data.title,
-    avatarUrl: data.avatarUrl,
-    url: data.url,
-    ratingsJson: JSON.stringify(data.ratings),
-    recordJson: data.record ? JSON.stringify(data.record) : null,
-    fetchedAt: new Date(),
-  };
-  const existing = await db
-    .select()
-    .from(schema.profiles)
-    .where(
-      and(eq(schema.profiles.platform, data.platform), eq(schema.profiles.usernameLower, lower)),
-    )
-    .limit(1);
-  let row = existing[0];
-  if (row) {
-    await db.update(schema.profiles).set(values).where(eq(schema.profiles.id, row.id));
-    row = { ...row, ...values };
-  } else {
-    const [inserted] = await db.insert(schema.profiles).values(values).returning();
-    if (!inserted) throw new Error("Falha ao salvar o perfil.");
-    row = inserted;
-  }
-  return profileOut(row);
-}
-
-function profileOut(row: typeof schema.profiles.$inferSelect): ProfileOut {
-  return {
-    id: row.id,
-    platform: row.platform,
-    username: row.username,
-    displayName: row.displayName,
-    title: row.title,
-    avatarUrl: row.avatarUrl,
-    url: row.url,
-    ratings: JSON.parse(row.ratingsJson) as ProfileOut["ratings"],
-    record: row.recordJson ? (JSON.parse(row.recordJson) as ProfileOut["record"]) : null,
-    fetchedAt: row.fetchedAt.toISOString(),
-  };
-}
-
-async function upsertGame(
-  ctx: Ctx,
-  data: GameData,
-  markOpened: boolean,
-): Promise<typeof schema.games.$inferSelect> {
-  const db = ctx.db<typeof schema>();
-  const now = Date.now();
-  const existing = await db
-    .select()
-    .from(schema.games)
-    .where(
-      and(eq(schema.games.platform, data.platform), eq(schema.games.externalId, data.externalId)),
-    )
-    .limit(1);
-  const row = existing[0];
-  const values = {
-    platform: data.platform,
-    externalId: data.externalId,
-    url: data.url,
-    white: data.white,
-    black: data.black,
-    whiteRating: data.whiteRating,
-    blackRating: data.blackRating,
-    result: data.result,
-    timeClass: data.timeClass,
-    timeControl: data.timeControl,
-    opening: data.opening,
-    eco: data.eco,
-    playedAt: data.playedAt,
-    movesJson: JSON.stringify(data.moves),
-    clocksJson: data.clocks ? JSON.stringify(data.clocks) : null,
-    pgn: data.pgn,
-    termination: data.termination,
-    userColor: data.userColor ?? row?.userColor ?? null,
-    updatedAt: now,
-  };
-  if (row) {
-    await db
-      .update(schema.games)
-      .set({ ...values, openedAt: markOpened ? now : row.openedAt })
-      .where(eq(schema.games.id, row.id));
-    const [updated] = await db
-      .select()
-      .from(schema.games)
-      .where(eq(schema.games.id, row.id))
-      .limit(1);
-    if (!updated) throw new Error("Falha ao salvar a partida.");
-    return updated;
-  }
-  const [inserted] = await db
-    .insert(schema.games)
-    .values({ ...values, openedAt: markOpened ? now : null, createdAt: now })
-    .returning();
-  if (!inserted) throw new Error("Falha ao salvar a partida.");
-  return inserted;
-}
-
-function parseEvals(row: typeof schema.games.$inferSelect): (EvalOut | null)[] {
-  const total = (JSON.parse(row.movesJson) as string[]).length + 1;
-  if (!row.analysisJson) return new Array(total).fill(null);
-  try {
-    const parsed = JSON.parse(row.analysisJson) as { evals?: (EvalOut | null)[] };
-    const evals = parsed.evals ?? [];
-    return Array.from({ length: total }, (_, i) => evals[i] ?? null);
-  } catch {
-    return new Array(total).fill(null);
-  }
-}
-
-function gameSummary(row: typeof schema.games.$inferSelect): GameSummary {
-  const moves = JSON.parse(row.movesJson) as string[];
-  const evals = parseEvals(row);
-  return {
-    id: row.id,
-    platform: row.platform,
-    externalId: row.externalId,
-    url: row.url,
-    white: row.white,
-    black: row.black,
-    whiteRating: row.whiteRating,
-    blackRating: row.blackRating,
-    result: row.result,
-    timeClass: row.timeClass,
-    timeControl: row.timeControl,
-    opening: row.opening,
-    eco: row.eco,
-    playedAt: row.playedAt,
-    moves,
-    clocks: row.clocksJson ? (JSON.parse(row.clocksJson) as number[]) : null,
-    termination: row.termination,
-    userColor: row.userColor,
-    analyzedCount: evals.filter((e) => e !== null).length,
-    totalPositions: moves.length + 1,
-  };
-}
-
-function gameFull(row: typeof schema.games.$inferSelect): GameFull {
-  return {
-    ...gameSummary(row),
-    pgn: row.pgn,
-    note: row.note,
-    evals: parseEvals(row),
-  };
-}
-
-// Se algum jogador da partida é um perfil salvo, marca a cor do usuário.
-async function applySavedUserColor(ctx: Ctx, data: GameData): Promise<GameData> {
-  if (data.userColor || data.platform === "pgn") return data;
-  const db = ctx.db<typeof schema>();
-  const saved = await db
-    .select()
-    .from(schema.profiles)
-    .where(eq(schema.profiles.platform, data.platform));
-  for (const p of saved) {
-    if (data.white.toLowerCase() === p.usernameLower) return { ...data, userColor: "white" };
-    if (data.black.toLowerCase() === p.usernameLower) return { ...data, userColor: "black" };
-  }
-  return data;
-}
-
-async function fetchProfileFull(
-  ctx: Ctx,
-  platform: Platform,
-  username: string,
-): Promise<{ profile: ProfileOut; games: GameSummary[] }> {
-  const profileData =
-    platform === "lichess" ? await lichessProfile(username) : await chesscomProfile(username);
-  if (!profileData) {
-    throw new Error(
-      platform === "lichess"
-        ? `Não achei o usuário "${username}" no Lichess.`
-        : `Não achei o usuário "${username}" no Chess.com.`,
-    );
-  }
-  const gamesData =
-    platform === "lichess"
-      ? await lichessGames(profileData.username)
-      : await chesscomGames(profileData.username);
-  const profile = await upsertProfile(ctx, profileData);
-  const rows: (typeof schema.games.$inferSelect)[] = [];
-  for (const g of gamesData) {
-    rows.push(await upsertGame(ctx, g, false));
-  }
-  ctx.invalidateQueries();
-  return { profile, games: rows.map(gameSummary) };
-}
-
 // ---------- motor ----------
 
 function fenKey(fen: string): string {
   return fen.split(" ").slice(0, 4).join(" ");
 }
 
-async function fetchEval(fen: string): Promise<EvalOut> {
+async function fetchEval(fen: string): Promise<Evaluation> {
   const chess = new Chess(fen);
   if (chess.isCheckmate()) {
     return {
@@ -881,38 +625,15 @@ async function fetchEval(fen: string): Promise<EvalOut> {
   };
 }
 
-async function getEvalCached(ctx: Ctx, fen: string): Promise<EvalOut> {
-  const db = ctx.db<typeof schema>();
+const evalCache = new Map<string, Evaluation>();
+
+async function getEvalCached(fen: string): Promise<Evaluation> {
   const key = fenKey(fen);
-  const [cached] = await db
-    .select()
-    .from(schema.evalCache)
-    .where(eq(schema.evalCache.fenKey, key))
-    .limit(1);
-  if (cached) {
-    return {
-      cp: cached.cp,
-      mate: cached.mate,
-      best: cached.best,
-      pv: JSON.parse(cached.pvJson) as string[],
-      depth: cached.depth,
-      source: cached.source,
-    };
-  }
+  const cached = evalCache.get(key);
+  if (cached) return cached;
   const evaluation = await fetchEval(fen);
-  await db
-    .insert(schema.evalCache)
-    .values({
-      fenKey: key,
-      cp: evaluation.cp,
-      mate: evaluation.mate,
-      best: evaluation.best,
-      pvJson: JSON.stringify(evaluation.pv),
-      depth: evaluation.depth,
-      source: evaluation.source,
-      createdAt: Date.now(),
-    })
-    .onConflictDoNothing();
+  if (evalCache.size > 5000) evalCache.clear();
+  evalCache.set(key, evaluation);
   return evaluation;
 }
 
@@ -1001,273 +722,165 @@ function parseInput(raw: string): ParsedInput {
   );
 }
 
-// ---------- actions ----------
 
-export const Actions = {
-  getHome: defineAction({
-    description:
-      "Lista perfis salvos e partidas já abertas para revisão, para a tela inicial do espaço.",
-    request: z.object({}),
-    response: z.object({
-      profiles: z.array(profileSchema),
-      recentGames: z.array(gameSummarySchema),
-    }),
-    async handler(ctx) {
-      const db = ctx.db<typeof schema>();
-      const profileRows = await db
-        .select()
-        .from(schema.profiles)
-        .orderBy(desc(schema.profiles.fetchedAt));
-      const gameRows = await db
-        .select()
-        .from(schema.games)
-        .where(isNotNull(schema.games.openedAt))
-        .orderBy(desc(schema.games.openedAt))
-        .limit(24);
-      return {
-        profiles: profileRows.map(profileOut),
-        recentGames: gameRows.map(gameSummary),
-      };
-    },
-  }),
+// ---------- conversão para a API ----------
 
-  resolveInput: defineAction({
-    description:
-      "Interpreta o que o usuário colou (link de perfil, link de partida, usuário ou PGN do Lichess/Chess.com) e busca os dados reais na plataforma.",
-    request: z.object({ input: z.string().trim().min(1).max(30000) }),
-    response: z.object({
-      kind: z.enum(["profile", "game", "choose"]),
-      profile: profileSchema.nullable(),
-      games: z.array(gameSummarySchema),
-      game: gameFullSchema.nullable(),
-      candidates: z.array(
-        z.object({
-          platform: z.enum(["lichess", "chesscom"]),
-          username: z.string(),
-          displayName: z.string(),
-          title: z.string().nullable(),
-          topRating: z.number().nullable(),
-          topFormat: z.string().nullable(),
-        }),
-      ),
-    }),
-    async handler(ctx, args) {
-      const parsed = parseInput(args.input);
-      const empty = { profile: null, games: [], game: null, candidates: [] };
+// IDs numéricos estáveis derivados da plataforma + id externo, para o
+// cliente guardar perfis/partidas no localStorage sem banco.
+function numericId(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 1) + 1;
+}
 
-      if (parsed.kind === "profile") {
-        const { profile, games } = await fetchProfileFull(ctx, parsed.platform, parsed.username);
-        return { ...empty, kind: "profile" as const, profile, games };
-      }
-      if (parsed.kind === "lichessGame" || parsed.kind === "chesscomGame" || parsed.kind === "pgn") {
-        const data =
-          parsed.kind === "lichessGame"
-            ? await lichessSingleGame(parsed.id)
-            : parsed.kind === "chesscomGame"
-              ? await chesscomSingleGame(parsed.id, parsed.gameKind)
-              : pgnGameData(parsed.pgn);
-        const withColor = await applySavedUserColor(ctx, data);
-        const row = await upsertGame(ctx, withColor, true);
-        ctx.invalidateQueries();
-        return { ...empty, kind: "game" as const, game: gameFull(row) };
-      }
+function toProfile(data: ProfileData): Profile {
+  return {
+    id: numericId(`${data.platform}:${data.username.toLowerCase()}`),
+    platform: data.platform,
+    username: data.username,
+    displayName: data.displayName,
+    title: data.title,
+    avatarUrl: data.avatarUrl,
+    url: data.url,
+    ratings: data.ratings,
+    record: data.record,
+    fetchedAt: new Date().toISOString(),
+  };
+}
 
-      // Usuário solto: procura nas duas plataformas.
-      const [lichess, chesscom] = await Promise.all([
-        lichessProfile(parsed.username).catch(() => null),
-        chesscomProfile(parsed.username).catch(() => null),
-      ]);
-      if (!lichess && !chesscom) {
-        throw new Error(
-          `Não achei "${parsed.username}" nem no Lichess nem no Chess.com. Confira o usuário ou cole o link do perfil.`,
-        );
-      }
-      if (lichess && chesscom) {
-        const candidate = (p: ProfileData) => ({
-          platform: p.platform,
-          username: p.username,
-          displayName: p.displayName,
-          title: p.title,
-          topRating: p.ratings[0]?.rating ?? null,
-          topFormat: p.ratings[0]?.format ?? null,
-        });
-        return {
-          ...empty,
-          kind: "choose" as const,
-          candidates: [candidate(lichess), candidate(chesscom)],
-        };
-      }
-      const only = lichess ?? chesscom;
-      if (!only) throw new Error("Não achei esse usuário.");
-      const { profile, games } = await fetchProfileFull(ctx, only.platform, only.username);
-      return { ...empty, kind: "profile" as const, profile, games };
-    },
-  }),
+function toSummary(data: GameData): GameSummary {
+  return {
+    id: numericId(`${data.platform}:${data.externalId}`),
+    platform: data.platform,
+    externalId: data.externalId,
+    url: data.url,
+    white: data.white,
+    black: data.black,
+    whiteRating: data.whiteRating,
+    blackRating: data.blackRating,
+    result: data.result,
+    timeClass: data.timeClass,
+    timeControl: data.timeControl,
+    opening: data.opening,
+    eco: data.eco,
+    playedAt: data.playedAt,
+    moves: data.moves,
+    clocks: data.clocks,
+    termination: data.termination,
+    userColor: data.userColor,
+    analyzedCount: 0,
+    totalPositions: data.moves.length + 1,
+  };
+}
 
-  fetchProfile: defineAction({
-    description:
-      "Busca (ou atualiza) um perfil do Lichess ou Chess.com com ratings e as partidas recentes, salvando no espaço.",
-    request: z.object({
-      platform: z.enum(["lichess", "chesscom"]),
-      username: z.string().trim().min(1).max(60),
-    }),
-    response: z.object({
-      profile: profileSchema,
-      games: z.array(gameSummarySchema),
-    }),
-    async handler(ctx, args) {
-      return fetchProfileFull(ctx, args.platform, args.username);
-    },
-  }),
+function toFull(data: GameData): GameFull {
+  return {
+    ...toSummary(data),
+    pgn: data.pgn,
+    note: "",
+    evals: new Array(data.moves.length + 1).fill(null),
+  };
+}
 
-  openGame: defineAction({
-    description:
-      "Abre uma partida salva para revisão, com lances, análise já calculada e anotação do usuário.",
-    request: z.object({ id: z.number().int().positive() }),
-    response: z.object({ game: gameFullSchema }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      await db
-        .update(schema.games)
-        .set({ openedAt: Date.now() })
-        .where(eq(schema.games.id, args.id));
-      const [row] = await db
-        .select()
-        .from(schema.games)
-        .where(eq(schema.games.id, args.id))
-        .limit(1);
-      if (!row) throw new Error("Partida não encontrada.");
-      ctx.invalidateQueries();
-      return { game: gameFull(row) };
-    },
-  }),
+export async function fetchProfile(
+  platform: Platform,
+  username: string,
+): Promise<{ profile: Profile; games: GameSummary[] }> {
+  const profileData =
+    platform === "lichess" ? await lichessProfile(username) : await chesscomProfile(username);
+  if (!profileData) {
+    throw new Error(
+      platform === "lichess"
+        ? `Não achei o usuário "${username}" no Lichess.`
+        : `Não achei o usuário "${username}" no Chess.com.`,
+    );
+  }
+  const gamesData =
+    platform === "lichess"
+      ? await lichessGames(profileData.username)
+      : await chesscomGames(profileData.username);
+  return { profile: toProfile(profileData), games: gamesData.map(toSummary) };
+}
 
-  analyzeChunk: defineAction({
-    description:
-      "Analisa um bloco de posições de uma partida com o motor Stockfish (cloud-eval do Lichess quando disponível), salvando as avaliações.",
-    request: z.object({
-      gameId: z.number().int().positive(),
-      fromPly: z.number().int().min(0),
-      count: z.number().int().min(1).max(24).default(12),
-    }),
-    response: z.object({
-      evals: z.array(z.object({ ply: z.number(), evaluation: evalSchema.nullable() })),
-      analyzedCount: z.number(),
-      totalPositions: z.number(),
-      failed: z.number(),
-    }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const [row] = await db
-        .select()
-        .from(schema.games)
-        .where(eq(schema.games.id, args.gameId))
-        .limit(1);
-      if (!row) throw new Error("Partida não encontrada.");
-      const moves = JSON.parse(row.movesJson) as string[];
-      const fens = positionsFen(moves);
-      const total = moves.length + 1;
-      const slice = fens
-        .map((fen, ply) => ({ fen, ply }))
-        .slice(args.fromPly, args.fromPly + args.count);
+export async function resolveInput(input: string): Promise<ResolveResult> {
+  const parsed = parseInput(input);
+  const empty = { profile: null, games: [], game: null, candidates: [] };
 
-      const results = await mapLimit(slice, 5, async ({ fen, ply }) => {
-        try {
-          return { ply, evaluation: await getEvalCached(ctx, fen) };
-        } catch {
-          return { ply, evaluation: null };
-        }
-      });
+  if (parsed.kind === "profile") {
+    const { profile, games } = await fetchProfile(parsed.platform, parsed.username);
+    return { ...empty, kind: "profile", profile, games };
+  }
+  if (parsed.kind === "lichessGame" || parsed.kind === "chesscomGame" || parsed.kind === "pgn") {
+    const data =
+      parsed.kind === "lichessGame"
+        ? await lichessSingleGame(parsed.id)
+        : parsed.kind === "chesscomGame"
+          ? await chesscomSingleGame(parsed.id, parsed.gameKind)
+          : pgnGameData(parsed.pgn);
+    return { ...empty, kind: "game", game: toFull(data) };
+  }
 
-      const evals = parseEvals(row);
-      for (const r of results) {
-        if (r.evaluation) evals[r.ply] = r.evaluation;
-      }
-      await db
-        .update(schema.games)
-        .set({
-          analysisJson: JSON.stringify({ evals, updatedAt: Date.now() }),
-          updatedAt: Date.now(),
-        })
-        .where(eq(schema.games.id, args.gameId));
-      return {
-        evals: results,
-        analyzedCount: evals.filter((e) => e !== null).length,
-        totalPositions: total,
-        failed: results.filter((r) => r.evaluation === null).length,
-      };
-    },
-  }),
+  // Usuário solto: procura nas duas plataformas.
+  const [lichess, chesscom] = await Promise.all([
+    lichessProfile(parsed.username).catch(() => null),
+    chesscomProfile(parsed.username).catch(() => null),
+  ]);
+  if (!lichess && !chesscom) {
+    throw new Error(
+      `Não achei "${parsed.username}" nem no Lichess nem no Chess.com. Confira o usuário ou cole o link do perfil.`,
+    );
+  }
+  if (lichess && chesscom) {
+    const candidate = (p: ProfileData) => ({
+      platform: p.platform,
+      username: p.username,
+      displayName: p.displayName,
+      title: p.title,
+      topRating: p.ratings[0]?.rating ?? null,
+      topFormat: p.ratings[0]?.format ?? null,
+    });
+    return { ...empty, kind: "choose", candidates: [candidate(lichess), candidate(chesscom)] };
+  }
+  const only = lichess ?? chesscom;
+  if (!only) throw new Error("Não achei esse usuário.");
+  const { profile, games } = await fetchProfile(only.platform, only.username);
+  return { ...empty, kind: "profile", profile, games };
+}
 
-  evalPosition: defineAction({
-    description:
-      "Avalia uma posição qualquer (FEN) com o motor, para explorar variações a partir de um lance da partida.",
-    request: z.object({ fen: z.string().trim().min(10).max(120) }),
-    response: z.object({ evaluation: evalSchema }),
-    async handler(ctx, args) {
-      try {
-        new Chess(args.fen);
-      } catch {
-        throw new Error("Posição inválida.");
-      }
-      return { evaluation: await getEvalCached(ctx, args.fen) };
-    },
-  }),
+export async function analyzeChunk(args: {
+  moves: string[];
+  fromPly: number;
+  count?: number;
+}): Promise<AnalyzeChunkResult> {
+  const count = Math.min(24, Math.max(1, args.count ?? 12));
+  const fens = positionsFen(args.moves);
+  const total = args.moves.length + 1;
+  const slice = fens
+    .map((fen, ply) => ({ fen, ply }))
+    .slice(args.fromPly, args.fromPly + count);
+  const results = await mapLimit(slice, 5, async ({ fen, ply }) => {
+    try {
+      return { ply, evaluation: await getEvalCached(fen) };
+    } catch {
+      return { ply, evaluation: null };
+    }
+  });
+  return {
+    evals: results,
+    analyzedCount: results.filter((r) => r.evaluation !== null).length,
+    totalPositions: total,
+    failed: results.filter((r) => r.evaluation === null).length,
+  };
+}
 
-  saveNote: defineAction({
-    description: "Salva a anotação pessoal do usuário sobre uma partida revisada.",
-    request: z.object({
-      gameId: z.number().int().positive(),
-      note: z.string().max(2000),
-    }),
-    response: z.object({ ok: z.boolean() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      await db
-        .update(schema.games)
-        .set({ note: args.note, updatedAt: Date.now() })
-        .where(eq(schema.games.id, args.gameId));
-      ctx.invalidateQueries();
-      return { ok: true };
-    },
-  }),
-
-  resetAnalysis: defineAction({
-    description: "Apaga a análise salva de uma partida para analisar de novo do zero.",
-    request: z.object({ gameId: z.number().int().positive() }),
-    response: z.object({ ok: z.boolean() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      await db
-        .update(schema.games)
-        .set({ analysisJson: null, updatedAt: Date.now() })
-        .where(eq(schema.games.id, args.gameId));
-      ctx.invalidateQueries();
-      return { ok: true };
-    },
-  }),
-
-  removeProfile: defineAction({
-    description: "Remove um perfil salvo da tela inicial (não apaga partidas revisadas).",
-    request: z.object({ id: z.number().int().positive() }),
-    response: z.object({ ok: z.boolean() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      await db.delete(schema.profiles).where(eq(schema.profiles.id, args.id));
-      ctx.invalidateQueries();
-      return { ok: true };
-    },
-  }),
-
-  removeGame: defineAction({
-    description: "Remove uma partida da lista de revisadas recentes.",
-    request: z.object({ id: z.number().int().positive() }),
-    response: z.object({ ok: z.boolean() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      await db.delete(schema.games).where(eq(schema.games.id, args.id));
-      ctx.invalidateQueries();
-      return { ok: true };
-    },
-  }),
-} satisfies ActionsModule;
+export async function evalPosition(fen: string): Promise<{ evaluation: Evaluation }> {
+  try {
+    new Chess(fen);
+  } catch {
+    throw new Error("Posição inválida.");
+  }
+  return { evaluation: await getEvalCached(fen) };
+}

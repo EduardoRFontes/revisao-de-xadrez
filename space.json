@@ -1,8 +1,0 @@
-{
-  "description": "Um espaço de revisão de partidas de xadrez do Lichess e do Chess.com, com tabuleiro interativo e análise por motor Stockfish.",
-  "entry": "client/dist/index.html",
-  "name": "Revisão de Xadrez",
-  "platformVersion": 33,
-  "runtime": "typescript",
-  "slug": "revisao-de-xadrez"
-}

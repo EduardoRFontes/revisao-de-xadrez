@@ -1,6 +1,7 @@
+"use client";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { Chess } from "chess.js";
 import {
 ArrowLeft,
@@ -26,11 +27,9 @@ Trophy,
 Undo2,
 X,
 } from "lucide-react";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
-import { api } from "./api";
+import { api } from "@/lib/api";
 import { Board } from "./Board";
-import { PIECE_IMAGES } from "./pieces";
+import { PIECE_IMAGES } from "@/lib/pieces";
 import {
 CATEGORY_META,
 TIME_CLASS_PT,
@@ -51,9 +50,7 @@ type Evaluation,
 type GameFull,
 type GameSummary,
 type Profile,
-} from "./chess-utils";
-
-const FIELDS = actionFields<typeof Actions>();
+} from "@/lib/chess-utils";
 
 type View =
   | { name: "home" }
@@ -144,9 +141,8 @@ export function App() {
   };
 
   return (
-    <div className="min-h-dvh-safe bg-[var(--bg)] text-[var(--text)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <main className="mx-auto w-full max-w-6xl px-4 pb-safe-or-28 pt-4">
+    <div className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
+      <main className="mx-auto w-full max-w-6xl px-4 pb-28 pt-4">
         {view.name === "home" && (
           <HomeView
             input={input}
@@ -239,7 +235,6 @@ function HomeView(props: {
           Link, usuário ou PGN
         </label>
         <textarea
-          {...FIELDS.resolveInput.input}
           id="entrada"
           value={props.input}
           onChange={(e) => props.setInput(e.target.value)}
@@ -718,6 +713,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
           if (firstMissing === -1) break;
           const result = await api.analyzeChunk({
             gameId: game.id,
+            moves: game.moves,
             fromPly: firstMissing,
             count: 12,
           });
@@ -1473,7 +1469,6 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
               O que aprendi nesta partida
             </label>
             <textarea
-              {...FIELDS.saveNote.note}
               id="anotacao"
               value={note}
               onChange={(e) => {
