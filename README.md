@@ -31,14 +31,6 @@ npm run dev
 
 Abra http://localhost:3000.
 
-## Publicar na Vercel
-
-1. Suba este código para um repositório no GitHub (arquivos na raiz).
-2. Na Vercel, **Add New → Project** e importe o repositório.
-3. A Vercel detecta o Next.js automaticamente — não precisa configurar
-   nada: sem variáveis de ambiente, sem banco, plano Hobby (grátis) basta.
-4. **Deploy**. Pronto.
-
 ## Estrutura
 
 - `app/` — Next.js App Router (página, layout, route handler da API)
