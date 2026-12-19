@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Chess } from "chess.js";
 import {
@@ -32,17 +32,16 @@ import { Board } from "./Board";
 import { PIECE_IMAGES } from "@/lib/pieces";
 import {
 CATEGORY_META,
-TIME_CLASS_PT,
 accuracyFor,
 buildGame,
 capturedPieces,
 formatClock,
 formatDate,
 formatEval,
-pvToSanPt,
+pvToSan,
 resultForUser,
 reviewMoves,
-sanPt,
+sanFor,
 uciToSan,
 winPercentWhite,
 type Category,
@@ -51,17 +50,65 @@ type GameFull,
 type GameSummary,
 type Profile,
 } from "@/lib/chess-utils";
+import {
+DICTS,
+LANG_STORAGE_KEY,
+translateError,
+translatePlayerName,
+translateTermination,
+type Dict,
+type Lang,
+} from "@/lib/i18n";
+
+// Current language + dictionary, provided by App to every view.
+const LangContext = createContext<{ lang: Lang; t: Dict }>({ lang: "pt", t: DICTS.pt });
+function useLang() {
+  return useContext(LangContext);
+}
+function timeClassLabel(t: Dict, format: string): string {
+  return t.timeClasses[format] ?? format;
+}
 
 type View =
   | { name: "home" }
   | { name: "profile"; profile: Profile; games: GameSummary[] }
   | { name: "review"; game: GameFull };
 
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : "Algo deu errado. Tente de novo.";
+function errorMessage(e: unknown, lang: Lang): string {
+  return translateError(e instanceof Error ? e.message : "err:generic", lang);
 }
 
-export function App() {
+export function App({ initialLang }: { initialLang: Lang | null }) {
+  // Initial language comes from the server (Vercel geolocation: BR -> pt,
+  // elsewhere -> en). A saved manual choice wins; without geolocation we
+  // fall back to the browser language.
+  const [lang, setLang] = useState<Lang>(initialLang ?? "pt");
+  const t = DICTS[lang];
+  useEffect(() => {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(LANG_STORAGE_KEY);
+    } catch {
+      saved = null;
+    }
+    if (saved === "pt" || saved === "en") setLang(saved);
+    else if (!initialLang) {
+      setLang(navigator.language.toLowerCase().startsWith("pt") ? "pt" : "en");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
+    document.title = t.siteTitle;
+  }, [lang, t.siteTitle]);
+  const chooseLang = (next: Lang) => {
+    setLang(next);
+    try {
+      localStorage.setItem(LANG_STORAGE_KEY, next);
+    } catch {
+      // localStorage unavailable: language just won't persist.
+    }
+  };
   const queryClient = useQueryClient();
   const [view, setView] = useState<View>({ name: "home" });
   const [lastProfile, setLastProfile] = useState<{
@@ -95,7 +142,7 @@ export function App() {
       }
       invalidateHome();
     },
-    onError: (e) => setInputError(errorMessage(e)),
+    onError: (e) => setInputError(errorMessage(e, lang)),
   });
 
   const fetchProfile = useMutation({
@@ -108,7 +155,7 @@ export function App() {
       setView({ name: "profile", ...data });
       invalidateHome();
     },
-    onError: (e) => setInputError(errorMessage(e)),
+    onError: (e) => setInputError(errorMessage(e, lang)),
   });
 
   const openGame = useMutation({
@@ -117,23 +164,23 @@ export function App() {
       setView({ name: "review", game: data.game });
       invalidateHome();
     },
-    onError: (e) => setInputError(errorMessage(e)),
+    onError: (e) => setInputError(errorMessage(e, lang)),
   });
 
   const removeProfile = useMutation({
     mutationFn: (id: number) => api.removeProfile({ id }),
     onSuccess: invalidateHome,
-    onError: (e) => setInputError(errorMessage(e)),
+    onError: (e) => setInputError(errorMessage(e, lang)),
   });
   const removeGame = useMutation({
     mutationFn: (id: number) => api.removeGame({ id }),
     onSuccess: invalidateHome,
-    onError: (e) => setInputError(errorMessage(e)),
+    onError: (e) => setInputError(errorMessage(e, lang)),
   });
 
   const submit = () => {
     if (!input.trim()) {
-      setInputError("Cole um link de perfil ou partida, seu usuário, ou um PGN.");
+      setInputError(t.pastePrompt);
       return;
     }
     setInputError("");
@@ -141,8 +188,32 @@ export function App() {
   };
 
   return (
+    <LangContext.Provider value={{ lang, t }}>
     <div className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
       <main className="mx-auto w-full max-w-6xl px-4 pb-28 pt-4">
+        <div className="flex justify-end pb-1">
+          <div
+            className="flex overflow-hidden rounded-full ring-1 ring-[var(--border)]"
+            role="group"
+            aria-label={t.language}
+          >
+            {(["pt", "en"] as Lang[]).map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => chooseLang(option)}
+                aria-pressed={lang === option}
+                className={`px-3 py-1.5 text-sm font-bold ${
+                  lang === option
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--surface)] text-[var(--dim)]"
+                }`}
+              >
+                {option.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
         {view.name === "home" && (
           <HomeView
             input={input}
@@ -188,10 +259,11 @@ export function App() {
         )}
       </main>
     </div>
+    </LangContext.Provider>
   );
 }
 
-// ---------------- Tela inicial ----------------
+// ---------------- Home ----------------
 
 function HomeView(props: {
   input: string;
@@ -210,17 +282,16 @@ function HomeView(props: {
   onRemoveGame: (id: number) => void;
   openingGame: boolean;
 }) {
+  const { lang, t } = useLang();
   return (
     <div className="mx-auto max-w-3xl">
       <div className="pb-5 pt-3 text-center">
         <p className="flex justify-center" aria-hidden>
           <img src={PIECE_IMAGES.w.n} alt="" className="h-14 w-14" />
         </p>
-        <h1 className="font-display text-3xl font-bold">Revisar partida</h1>
+        <h1 className="font-display text-3xl font-bold">{t.homeTitle}</h1>
         <p className="mx-auto mt-2 max-w-xl text-sm text-[var(--dim)]">
-          Cole o link do seu perfil ou de uma partida do Lichess ou do Chess.com e veja,
-          lance a lance, onde a vantagem escapou — com o motor Stockfish apontando o
-          melhor lance em cada posição.
+{t.homeSubtitle}
         </p>
       </div>
 
@@ -232,14 +303,14 @@ function HomeView(props: {
         }}
       >
         <label htmlFor="entrada" className="text-sm font-semibold">
-          Link, usuário ou PGN
+          {t.inputLabel}
         </label>
         <textarea
           id="entrada"
           value={props.input}
           onChange={(e) => props.setInput(e.target.value)}
           rows={2}
-          placeholder="lichess.org/@/seu-usuario · chess.com/member/seu-usuario · link da partida · seu usuário"
+          placeholder={t.inputPlaceholder}
           className="mt-2 w-full resize-y rounded-xl bg-[var(--bg)] px-3 py-2.5 text-base ring-1 ring-[var(--border)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
         />
         {props.inputError && (
@@ -253,17 +324,17 @@ function HomeView(props: {
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3 text-base font-bold text-[var(--on-accent)] disabled:opacity-60"
         >
           {props.busy ? <Loader2 className="animate-spin" size={20} /> : <Search size={20} />}
-          {props.busy ? "Buscando…" : "Buscar partidas"}
+          {props.busy ? t.searching : t.searchGames}
         </button>
         <p className="mt-2 text-center text-xs text-[var(--dim)]">
-          Sem senha: as duas plataformas têm API pública. Só partidas já terminadas.
+          {t.noPasswordNote}
         </p>
       </form>
 
       {props.candidates.length > 0 && (
-        <section className="mt-4 rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label="Escolher plataforma">
-          <h2 className="font-display text-lg font-bold">Achei esse usuário nas duas plataformas</h2>
-          <p className="text-sm text-[var(--dim)]">Qual é o seu?</p>
+        <section className="mt-4 rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label={t.choosePlatformAria}>
+          <h2 className="font-display text-lg font-bold">{t.foundBothPlatforms}</h2>
+          <p className="text-sm text-[var(--dim)]">{t.whichIsYours}</p>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             {props.candidates.map((c) => (
               <button
@@ -283,7 +354,7 @@ function HomeView(props: {
                 <span className="text-sm text-[var(--dim)]">
                   @{c.username}
                   {c.topRating
-                    ? ` · ${TIME_CLASS_PT[c.topFormat ?? ""] ?? c.topFormat} ${c.topRating}`
+                    ? ` · ${timeClassLabel(t, c.topFormat ?? "")} ${c.topRating}`
                     : ""}
                 </span>
               </button>
@@ -292,11 +363,11 @@ function HomeView(props: {
         </section>
       )}
 
-      {props.loading && <p className="py-8 text-center text-sm text-[var(--dim)]">Carregando…</p>}
+      {props.loading && <p className="py-8 text-center text-sm text-[var(--dim)]">{t.loading}</p>}
 
       {props.profiles.length > 0 && (
-        <section className="mt-8" aria-label="Perfis salvos">
-          <h2 className="font-display text-xl font-bold">Seus perfis</h2>
+        <section className="mt-8" aria-label={t.savedProfilesAria}>
+          <h2 className="font-display text-xl font-bold">{t.yourProfiles}</h2>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             {props.profiles.map((p) => (
               <div
@@ -308,7 +379,7 @@ function HomeView(props: {
                   onClick={() => props.onOpenProfile(p)}
                   disabled={props.busy}
                   className="block w-full text-left disabled:opacity-60"
-                  aria-label={`Abrir perfil ${p.username} no ${p.platform === "lichess" ? "Lichess" : "Chess.com"}`}
+                  aria-label={t.openProfileAria(p.username, p.platform === "lichess" ? "Lichess" : "Chess.com")}
                 >
                   <span className="text-xs font-bold uppercase tracking-wide text-[var(--accent)]">
                     {p.platform === "lichess" ? "Lichess" : "Chess.com"}
@@ -325,7 +396,7 @@ function HomeView(props: {
                           key={r.format}
                           className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs font-semibold"
                         >
-                          {TIME_CLASS_PT[r.format] ?? r.format} {r.rating}
+                          {timeClassLabel(t, r.format)} {r.rating}
                         </span>
                       ))}
                     </span>
@@ -333,7 +404,7 @@ function HomeView(props: {
                 </button>
                 <button
                   type="button"
-                  aria-label={`Remover perfil ${p.username}`}
+                  aria-label={t.removeProfileAria(p.username)}
                   onClick={() => props.onRemoveProfile(p.id)}
                   className="absolute right-2 top-2 rounded-full p-2 text-[var(--dim)]"
                 >
@@ -346,15 +417,15 @@ function HomeView(props: {
       )}
 
       {props.recentGames.length > 0 && (
-        <section className="mt-8" aria-label="Partidas revisadas">
-          <h2 className="font-display text-xl font-bold">Revisadas recentemente</h2>
+        <section className="mt-8" aria-label={t.reviewedGamesAria}>
+          <h2 className="font-display text-xl font-bold">{t.recentlyReviewed}</h2>
           <div className="mt-3 divide-y divide-[var(--border)] rounded-2xl bg-[var(--surface)] ring-1 ring-[var(--border)]">
             {props.recentGames.map((g) => (
               <div key={g.id} className="relative">
                 <GameRow game={g} onOpen={() => props.onOpenGame(g.id)} disabled={props.openingGame} />
                 <button
                   type="button"
-                  aria-label={`Remover partida ${g.white} contra ${g.black}`}
+                  aria-label={t.removeGameAria(translatePlayerName(g.white, lang), translatePlayerName(g.black, lang))}
                   onClick={() => props.onRemoveGame(g.id)}
                   className="absolute right-2 top-2 rounded-full p-2 text-[var(--dim)]"
                 >
@@ -367,12 +438,8 @@ function HomeView(props: {
       )}
 
       {props.profiles.length === 0 && props.recentGames.length === 0 && !props.loading && (
-        <section className="mt-8 grid gap-3 text-sm sm:grid-cols-3" aria-label="Como funciona">
-          {[
-            ["1 · Cole o link", "Do seu perfil ou de uma partida terminada, do Lichess ou do Chess.com."],
-            ["2 · Escolha a partida", "Seu histórico recente aparece com resultado, abertura e rating dos dois lados."],
-            ["3 · Revise com o motor", "Avaliação posição a posição, erros marcados e o melhor lance em cada momento."],
-          ].map(([title, text]) => (
+        <section className="mt-8 grid gap-3 text-sm sm:grid-cols-3" aria-label={t.howItWorksAria}>
+          {t.howItWorks.map(([title, text]) => (
             <div key={title} className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]">
               <h3 className="font-display text-base font-bold">{title}</h3>
               <p className="mt-1 text-[var(--dim)]">{text}</p>
@@ -385,6 +452,7 @@ function HomeView(props: {
 }
 
 function ResultBadge({ game }: { game: GameSummary }) {
+  const { t } = useLang();
   const r = resultForUser(game);
   if (!r) {
     return (
@@ -399,10 +467,10 @@ function ResultBadge({ game }: { game: GameSummary }) {
       : r === "D"
         ? "bg-white text-black ring-1 ring-neutral-900 dark:bg-neutral-900 dark:text-white dark:ring-neutral-500"
         : "bg-neutral-500 text-white";
-  const label = r === "V" ? "Vitória" : r === "D" ? "Derrota" : "Empate";
+  const label = r === "V" ? t.win : r === "D" ? t.loss : t.draw;
   return (
     <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${styles}`} title={label}>
-      {r}
+      {t.resultLetter[r]}
     </span>
   );
 }
@@ -416,6 +484,7 @@ function GameRow({
   onOpen: () => void;
   disabled?: boolean;
 }) {
+  const { lang, t } = useLang();
   const opponent =
     game.userColor === "white"
       ? { name: game.black, rating: game.blackRating }
@@ -429,7 +498,7 @@ function GameRow({
       onClick={onOpen}
       disabled={disabled}
       className="block w-full px-4 py-3 pr-10 text-left disabled:opacity-60"
-      aria-label={`Revisar partida ${game.white} contra ${game.black}`}
+      aria-label={t.reviewGameAria(translatePlayerName(game.white, lang), translatePlayerName(game.black, lang))}
     >
       <span className="flex items-center gap-2">
         <ResultBadge game={game} />
@@ -442,32 +511,32 @@ function GameRow({
                   game.userColor === "white" ? "bg-white" : "bg-neutral-900"
                 }`}
               />
-              vs {opponent.name}
+              vs {translatePlayerName(opponent.name, lang)}
               {opponent.rating ? (
                 <span className="font-normal text-[var(--dim)]"> ({opponent.rating})</span>
               ) : null}
             </>
           ) : (
             <>
-              {game.white}
-              {game.whiteRating ? ` (${game.whiteRating})` : ""} × {game.black}
+              {translatePlayerName(game.white, lang)}
+              {game.whiteRating ? ` (${game.whiteRating})` : ""} × {translatePlayerName(game.black, lang)}
               {game.blackRating ? ` (${game.blackRating})` : ""}
             </>
           )}
         </span>
         {analyzed && (
           <span className="flex items-center gap-1 text-xs font-semibold text-[var(--text)]">
-            <Cpu size={14} /> analisada
+            <Cpu size={14} /> {t.analyzed}
           </span>
         )}
       </span>
       <span className="mt-1 block truncate text-sm text-[var(--dim)]">
         {[
-          game.timeClass ? (TIME_CLASS_PT[game.timeClass] ?? game.timeClass) : null,
+          game.timeClass ? timeClassLabel(t, game.timeClass) : null,
           game.timeControl,
           game.opening ? `${game.eco ? `${game.eco} · ` : ""}${game.opening}` : game.eco,
-          `${Math.ceil(game.moves.length / 2)} lances`,
-          formatDate(game.playedAt),
+          t.movesCount(Math.ceil(game.moves.length / 2)),
+          formatDate(game.playedAt, lang),
           game.platform === "lichess" ? "Lichess" : game.platform === "chesscom" ? "Chess.com" : "PGN",
         ]
           .filter(Boolean)
@@ -477,7 +546,7 @@ function GameRow({
   );
 }
 
-// ---------------- Perfil ----------------
+// ---------------- Profile ----------------
 
 function ProfileView(props: {
   profile: Profile;
@@ -488,6 +557,7 @@ function ProfileView(props: {
   onOpenGame: (id: number) => void;
   openingGame: boolean;
 }) {
+  const { lang, t } = useLang();
   const { profile, games } = props;
   const [filter, setFilter] = useState<string>("all");
 
@@ -529,7 +599,7 @@ function ProfileView(props: {
           onClick={props.onBack}
           className="flex items-center gap-1 rounded-full bg-[var(--surface)] px-3 py-2 text-sm font-semibold ring-1 ring-[var(--border)]"
         >
-          <ArrowLeft size={16} /> Voltar
+          <ArrowLeft size={16} /> {t.back}
         </button>
         <div className="flex-1" />
         <a
@@ -538,7 +608,7 @@ function ProfileView(props: {
           rel="noreferrer"
           className="flex items-center gap-1 rounded-full bg-[var(--surface)] px-3 py-2 text-sm font-semibold ring-1 ring-[var(--border)]"
         >
-          Perfil <ExternalLink size={14} />
+          {t.profile} <ExternalLink size={14} />
         </a>
         <button
           type="button"
@@ -546,7 +616,7 @@ function ProfileView(props: {
           disabled={props.refreshing}
           className="flex items-center gap-1 rounded-full bg-[var(--surface)] px-3 py-2 text-sm font-semibold ring-1 ring-[var(--border)] disabled:opacity-60"
         >
-          <RefreshCw size={15} className={props.refreshing ? "animate-spin" : ""} /> Atualizar
+          <RefreshCw size={15} className={props.refreshing ? "animate-spin" : ""} /> {t.refresh}
         </button>
       </div>
 
@@ -565,8 +635,8 @@ function ProfileView(props: {
               <div key={r.format} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-center">
                 <span className="block font-display text-xl font-bold leading-none">{r.rating}</span>
                 <span className="text-xs text-[var(--dim)]">
-                  {TIME_CLASS_PT[r.format] ?? r.format}
-                  {r.games ? ` · ${r.games} partidas` : ""}
+                  {timeClassLabel(t, r.format)}
+                  {r.games ? ` · ${t.gamesCount(r.games)}` : ""}
                 </span>
               </div>
             ))}
@@ -574,17 +644,16 @@ function ProfileView(props: {
         )}
         {profile.record && (
           <p className="mt-3 text-sm text-[var(--dim)]">
-            No total: {profile.record.win} vitórias · {profile.record.draw} empates ·{" "}
-            {profile.record.loss} derrotas
+{t.careerRecord(profile.record.win, profile.record.draw, profile.record.loss)}
           </p>
         )}
       </header>
 
       {total > 0 && (
-        <section className="mt-4 grid gap-3 sm:grid-cols-2" aria-label="Resumo das partidas recentes">
+        <section className="mt-4 grid gap-3 sm:grid-cols-2" aria-label={t.recentSummaryAria}>
           <div className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]">
             <h2 className="flex items-center gap-2 font-display text-lg font-bold">
-              <Trophy size={18} /> Últimas {total} partidas
+              <Trophy size={18} /> {t.lastGames(total)}
             </h2>
             <div className="mt-3 flex h-4 overflow-hidden rounded-full" aria-hidden>
               <span className="bg-neutral-900 dark:bg-neutral-100" style={{ width: `${(stats.v / total) * 100}%` }} />
@@ -592,18 +661,18 @@ function ProfileView(props: {
               <span className="bg-neutral-300 dark:bg-neutral-600" style={{ width: `${(stats.d / total) * 100}%` }} />
             </div>
             <p className="mt-2 text-sm">
-              <strong className="text-[var(--text)]">{stats.v}V</strong> ·{" "}
-              {stats.e}E · <strong className="underline decoration-2 underline-offset-2">{stats.d}D</strong>
+              <strong className="text-[var(--text)]">{stats.v}{t.resultLetter.V}</strong> ·{" "}
+              {stats.e}{t.resultLetter.E} · <strong className="underline decoration-2 underline-offset-2">{stats.d}{t.resultLetter.D}</strong>
               {" · "}
-              {Math.round(((stats.v + stats.e / 2) / total) * 100)}% dos pontos
+              {t.pointsPercent(Math.round(((stats.v + stats.e / 2) / total) * 100))}
             </p>
           </div>
           <div className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]">
             <h2 className="flex items-center gap-2 font-display text-lg font-bold">
-              <Swords size={18} /> Aberturas mais jogadas
+              <Swords size={18} /> {t.mostPlayedOpenings}
             </h2>
             {stats.topOpenings.length === 0 ? (
-              <p className="mt-2 text-sm text-[var(--dim)]">Sem abertura identificada nessas partidas.</p>
+              <p className="mt-2 text-sm text-[var(--dim)]">{t.noOpening}</p>
             ) : (
               <ul className="mt-2 space-y-1 text-sm">
                 {stats.topOpenings.map(([name, s]) => (
@@ -620,12 +689,12 @@ function ProfileView(props: {
         </section>
       )}
 
-      <section className="mt-6" aria-label="Histórico de partidas">
+      <section className="mt-6" aria-label={t.gameHistoryAria}>
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-display text-xl font-bold">Partidas recentes</h2>
+          <h2 className="font-display text-xl font-bold">{t.recentGames}</h2>
           <div className="flex-1" />
           {timeClasses.length > 1 && (
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filtrar por ritmo">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t.filterByPaceAria}>
               {["all", ...timeClasses].map((tc) => (
                 <button
                   key={tc}
@@ -638,7 +707,7 @@ function ProfileView(props: {
                       : "bg-[var(--surface)]"
                   }`}
                 >
-                  {tc === "all" ? "Todas" : (TIME_CLASS_PT[tc] ?? tc)}
+                  {tc === "all" ? t.all : timeClassLabel(t, tc)}
                 </button>
               ))}
             </div>
@@ -646,8 +715,7 @@ function ProfileView(props: {
         </div>
         {visible.length === 0 ? (
           <p className="mt-3 rounded-2xl bg-[var(--surface)] p-5 text-sm text-[var(--dim)] ring-1 ring-[var(--border)]">
-            Nenhuma partida padrão encontrada nesse perfil ainda. Jogue uma partida e toque em
-            Atualizar.
+{t.noGamesFound}
           </p>
         ) : (
           <div className="mt-3 divide-y divide-[var(--border)] rounded-2xl bg-[var(--surface)] ring-1 ring-[var(--border)]">
@@ -657,14 +725,14 @@ function ProfileView(props: {
           </div>
         )}
         <p className="mt-2 text-xs text-[var(--dim)]">
-          Toque numa partida para revisar lance a lance com o motor.
+          {t.tapGameToReview}
         </p>
       </section>
     </div>
   );
 }
 
-// ---------------- Revisão da partida ----------------
+// ---------------- Game review ----------------
 
 interface ExploreState {
   fens: string[];
@@ -674,6 +742,7 @@ interface ExploreState {
 }
 
 function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
+  const { lang, t } = useLang();
   const { fens, infos } = useMemo(() => buildGame(game.moves), [game.moves]);
   const totalPlies = infos.length;
   const [ply, setPly] = useState(0);
@@ -727,20 +796,19 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
           current = [...current];
           setEvals(current);
           if (!progressed) {
-            setAnalyzeError(
-              "O motor não respondeu para algumas posições. Toque em Continuar análise para tentar de novo.",
-            );
+            setAnalyzeError(t.errors.enginePartial);
             break;
           }
         }
       } catch (e) {
-        setAnalyzeError(errorMessage(e));
+        setAnalyzeError(errorMessage(e, lang));
       } finally {
         runningRef.current = false;
         setAnalyzing(false);
       }
     },
-    [game.id],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [game.id, lang],
   );
 
   useEffect(() => {
@@ -751,7 +819,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
     return () => {
       cancelledRef.current = true;
     };
-    // roda uma vez por partida (key no pai)
+    // runs once per game (key on the parent)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game.id]);
 
@@ -889,8 +957,8 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
     }
   };
 
-  // Seta do melhor lance: na revisão, a alternativa ao lance jogado (se foi
-  // impreciso ou pior); senão, o melhor lance da posição atual.
+  // Best-move arrow: in review, the alternative to the played move (if it
+  // was an inaccuracy or worse); otherwise the best move in the position.
   const bestArrow = useMemo(() => {
     if (!showBest) return null;
     const uciToArrow = (uci: string | null | undefined) =>
@@ -920,7 +988,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
   const topColor = orientation === "white" ? "black" : "white";
   const bottomColor = orientation;
   const playerBar = (color: "white" | "black") => {
-    const name = color === "white" ? game.white : game.black;
+    const name = translatePlayerName(color === "white" ? game.white : game.black, lang);
     const rating = color === "white" ? game.whiteRating : game.blackRating;
     const pieces = color === "white" ? captured.byWhite : captured.byBlack;
     const advantage =
@@ -941,7 +1009,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
         <span className="min-w-0 truncate font-semibold">
           {name}
           {rating ? <span className="font-normal text-[var(--dim)]"> ({rating})</span> : null}
-          {isUser ? <span className="ml-1 text-xs font-bold text-[var(--accent)]">você</span> : null}
+          {isUser ? <span className="ml-1 text-xs font-bold text-[var(--accent)]">{t.you}</span> : null}
         </span>
         <span aria-hidden className="flex min-w-0 items-center overflow-hidden">
           {pieces.map((p, i) => (
@@ -961,7 +1029,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
   const saveNote = useMutation({
     mutationFn: () => api.saveNote({ gameId: game.id, note }),
     onSuccess: () => setNoteSaved(true),
-    onError: (e) => setAnalyzeError(errorMessage(e)),
+    onError: (e) => setAnalyzeError(errorMessage(e, lang)),
   });
 
   const copyPgn = async () => {
@@ -977,7 +1045,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      setAnalyzeError("Não consegui copiar o PGN neste aparelho.");
+      setAnalyzeError(t.copyPgnFailed);
     }
   };
 
@@ -1001,7 +1069,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
   const moveLabel = (i: number) => {
     const info = infos[i];
     if (!info) return "";
-    return `${Math.floor(i / 2) + 1}${info.color === "w" ? "." : "…"} ${sanPt(info.san)}`;
+    return `${Math.floor(i / 2) + 1}${info.color === "w" ? "." : "…"} ${sanFor(info.san, lang)}`;
   };
 
   return (
@@ -1012,18 +1080,18 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
           onClick={onBack}
           className="flex items-center gap-1 rounded-full bg-[var(--surface)] px-3 py-2 text-sm font-semibold ring-1 ring-[var(--border)]"
         >
-          <ArrowLeft size={16} /> Voltar
+          <ArrowLeft size={16} /> {t.back}
         </button>
         <div className="min-w-0 flex-1 text-center">
           <p className="truncate text-sm font-semibold">
-            {game.white} × {game.black} · {game.result}
+            {translatePlayerName(game.white, lang)} × {translatePlayerName(game.black, lang)} · {game.result}
           </p>
           <p className="truncate text-xs text-[var(--dim)]">
             {[
-              game.timeClass ? (TIME_CLASS_PT[game.timeClass] ?? game.timeClass) : null,
+              game.timeClass ? timeClassLabel(t, game.timeClass) : null,
               game.timeControl,
               game.opening ? `${game.eco ? `${game.eco} · ` : ""}${game.opening}` : game.eco,
-              formatDate(game.playedAt),
+              formatDate(game.playedAt, lang),
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -1034,7 +1102,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
             href={game.url}
             target="_blank"
             rel="noreferrer"
-            aria-label="Abrir partida na plataforma"
+            aria-label={t.profile}
             className="rounded-full bg-[var(--surface)] p-2.5 ring-1 ring-[var(--border)]"
           >
             <ExternalLink size={16} />
@@ -1049,6 +1117,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
             <EvalBar evaluation={currentEval} orientation={orientation} />
             <div className="min-w-0 flex-1">
               <Board
+                lang={lang}
                 fen={boardFen}
                 orientation={orientation}
                 lastMove={
@@ -1071,19 +1140,14 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
 
           {pendingPromotion && (
             <div className="mt-2 flex items-center gap-2 rounded-xl bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]">
-              <span className="text-sm font-semibold">Promover para:</span>
-              {(
-                [
-                  ["q", "Dama"],
-                  ["r", "Torre"],
-                  ["b", "Bispo"],
-                  ["n", "Cavalo"],
-                ] as const
-              ).map(([piece, label]) => (
+              <span className="text-sm font-semibold">{t.promoteTo}</span>
+              {(["q", "r", "b", "n"] as const).map((piece) => {
+                const label = t.promotionPieces[piece] ?? piece;
+                return (
                 <button
                   key={piece}
                   type="button"
-                  aria-label={`Promover para ${label}`}
+                  aria-label={t.promoteToAria(label)}
                   onClick={() =>
                     void applyExploreMove(pendingPromotion.from, pendingPromotion.to, piece)
                   }
@@ -1099,19 +1163,20 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                   />
                   {label}
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
 
-          <div className="mt-2 flex items-center justify-center gap-1.5" role="group" aria-label="Navegação dos lances">
-            <NavButton label="Início" onClick={() => setPly(0)} disabled={ply === 0 || Boolean(explore)}>
+          <div className="mt-2 flex items-center justify-center gap-1.5" role="group" aria-label={t.moveNavAria}>
+            <NavButton label={t.start} onClick={() => setPly(0)} disabled={ply === 0 || Boolean(explore)}>
               <ChevronsLeft size={20} />
             </NavButton>
-            <NavButton label="Lance anterior" onClick={() => setPly((p) => Math.max(0, p - 1))} disabled={ply === 0 || Boolean(explore)}>
+            <NavButton label={t.previousMove} onClick={() => setPly((p) => Math.max(0, p - 1))} disabled={ply === 0 || Boolean(explore)}>
               <ChevronLeft size={20} />
             </NavButton>
             <NavButton
-              label={playing ? "Pausar" : "Reproduzir partida"}
+              label={playing ? t.pause : t.playGame}
               onClick={() => {
                 if (ply >= totalPlies) setPly(0);
                 setPlaying((v) => !v);
@@ -1120,14 +1185,14 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
             >
               {playing ? <Pause size={20} /> : <Play size={20} />}
             </NavButton>
-            <NavButton label="Próximo lance" onClick={() => setPly((p) => Math.min(totalPlies, p + 1))} disabled={ply >= totalPlies || Boolean(explore)}>
+            <NavButton label={t.nextMove} onClick={() => setPly((p) => Math.min(totalPlies, p + 1))} disabled={ply >= totalPlies || Boolean(explore)}>
               <ChevronRight size={20} />
             </NavButton>
-            <NavButton label="Fim" onClick={() => setPly(totalPlies)} disabled={ply >= totalPlies || Boolean(explore)}>
+            <NavButton label={t.end} onClick={() => setPly(totalPlies)} disabled={ply >= totalPlies || Boolean(explore)}>
               <ChevronsRight size={20} />
             </NavButton>
             <NavButton
-              label="Virar tabuleiro"
+              label={t.flipBoard}
               onClick={() => setOrientation((o) => (o === "white" ? "black" : "white"))}
             >
               <Repeat size={18} />
@@ -1135,21 +1200,20 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
           </div>
           <p className="mt-1 text-center text-xs text-[var(--dim)]">
             {explore
-              ? `Explorando variação (${explore.sans.map(sanPt).join(" ") || "posição inicial"})`
-              : `Lance ${ply} de ${totalPlies}`}
+              ? t.exploringVariation(explore.sans.map((san) => sanFor(san, lang)).join(" "))
+              : t.moveOf(ply, totalPlies)}
           </p>
           <p className="mt-0.5 hidden text-center text-xs text-[var(--dim)] sm:block">
-            Botão direito + arrastar desenha seta · clique direito marca a casa ·
-            clique esquerdo limpa · Shift/Alt mudam o tom
+{t.drawHint}
           </p>
         </div>
 
         <div className="min-w-0 space-y-4">
-          {/* Estado da análise */}
-          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label="Análise do motor">
+          {/* Analysis state */}
+          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label={t.engineAnalysisAria}>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="flex items-center gap-2 font-display text-lg font-bold">
-                <Cpu size={18} /> Motor Stockfish
+                <Cpu size={18} /> {t.stockfishEngine}
               </h2>
               <div className="flex-1" />
               <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
@@ -1159,12 +1223,12 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                   onChange={(e) => setShowBest(e.target.checked)}
                   className="h-5 w-5 accent-[var(--accent)]"
                 />
-                Seta do melhor lance
+                {t.bestMoveArrow}
               </label>
             </div>
             {analyzing || !analysisDone ? (
               <div className="mt-3">
-                <div className="h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]" role="progressbar" aria-valuenow={analyzedCount} aria-valuemax={totalPlies + 1} aria-label="Progresso da análise">
+                <div className="h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]" role="progressbar" aria-valuenow={analyzedCount} aria-valuemax={totalPlies + 1} aria-label={t.analysisProgressAria}>
                   <div
                     className="h-full bg-[var(--accent)] transition-all"
                     style={{ width: `${((analyzedCount / (totalPlies + 1)) * 100).toFixed(1)}%` }}
@@ -1172,8 +1236,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                 </div>
                 <p className="mt-2 flex items-center gap-2 text-sm text-[var(--dim)]">
                   {analyzing && <Loader2 size={15} className="animate-spin" />}
-                  Analisando posições… {analyzedCount} de {totalPlies + 1}. Você já pode navegar
-                  pelos lances.
+{t.analyzingPositions(analyzedCount, totalPlies + 1)}
                 </p>
                 {!analyzing && (
                   <button
@@ -1181,7 +1244,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                     onClick={() => void runAnalysis(evals)}
                     className="mt-2 rounded-xl bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)]"
                   >
-                    Continuar análise
+                    {t.continueAnalysis}
                   </button>
                 )}
               </div>
@@ -1189,8 +1252,8 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
               <div className="mt-3 grid grid-cols-2 gap-3 text-center">
                 {(
                   [
-                    ["Brancas", game.white, accuracyWhite, counts("w")],
-                    ["Pretas", game.black, accuracyBlack, counts("b")],
+                    [t.white, translatePlayerName(game.white, lang), accuracyWhite, counts("w")],
+                    [t.black, translatePlayerName(game.black, lang), accuracyBlack, counts("b")],
                   ] as const
                 ).map(([label, name, acc, map]) => (
                   <div key={label} className="rounded-xl bg-[var(--surface-alt)] p-3">
@@ -1198,9 +1261,9 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                       {label} · {name}
                     </p>
                     <p className="font-display text-3xl font-bold">
-                      {acc !== null ? `${acc.toFixed(1).replace(".", ",")}%` : "—"}
+                      {acc !== null ? `${acc.toFixed(1).replace(".", lang === "pt" ? "," : ".")}%` : "—"}
                     </p>
-                    <p className="text-xs text-[var(--dim)]">precisão estimada</p>
+                    <p className="text-xs text-[var(--dim)]">{t.estimatedAccuracy}</p>
                     <p className="mt-2 flex flex-wrap justify-center gap-1 text-xs font-semibold">
                       {(Object.keys(CATEGORY_META) as Category[])
                         .filter((c) => (map.get(c) ?? 0) > 0)
@@ -1209,7 +1272,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                             key={c}
                             className="rounded-full px-2 py-0.5 ring-1 ring-neutral-500"
                             style={{ backgroundColor: CATEGORY_META[c].color, color: CATEGORY_META[c].fg }}
-                            title={CATEGORY_META[c].label}
+                            title={t.categories[c]}
                           >
                             {CATEGORY_META[c].symbol} {map.get(c)}
                           </span>
@@ -1227,34 +1290,33 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
             <EvalGraph evals={evals} ply={ply} reviews={reviews} onSelect={setPly} />
           </section>
 
-          {/* Lance atual / exploração */}
-          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label="Detalhe do lance">
+          {/* Current move / exploration */}
+          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label={t.moveDetailAria}>
             {explore ? (
               <div>
                 <h2 className="flex items-center gap-2 font-display text-lg font-bold">
-                  <FlaskConical size={18} /> Explorando variação
+                  <FlaskConical size={18} /> {t.exploringVariationTitle}
                 </h2>
                 <p className="mt-1 text-sm text-[var(--dim)]">
-                  Toque numa peça e depois na casa de destino. O motor avalia cada posição da
-                  variação.
+{t.exploreHint}
                 </p>
                 <p className="mt-2 text-base">
-                  Avaliação:{" "}
+                  {t.evaluation}{" "}
                   <strong>
-                    {explore.loading ? "calculando…" : formatEval(explore.evaluation)}
+                    {explore.loading ? t.calculating : formatEval(explore.evaluation, lang)}
                   </strong>
                   {explore.evaluation?.best && exploreFen && (
                     <>
-                      {" · melhor: "}
+                      {` · ${t.best} `}
                       <strong>
-                        {sanPt(uciToSan(exploreFen, explore.evaluation.best) ?? "")}
+                        {sanFor(uciToSan(exploreFen, explore.evaluation.best) ?? "", lang)}
                       </strong>
                     </>
                   )}
                 </p>
                 {explore.evaluation && exploreFen && explore.evaluation.pv.length > 1 && (
                   <p className="mt-1 text-sm text-[var(--dim)]">
-                    Linha do motor: {pvToSanPt(exploreFen, explore.evaluation.pv).join(" ")}
+                    {t.engineLine} {pvToSan(exploreFen, explore.evaluation.pv, lang).join(" ")}
                   </p>
                 )}
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -1273,7 +1335,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                       }}
                       className="rounded-xl bg-[var(--accent)] px-3 py-2 text-sm font-bold text-[var(--on-accent)]"
                     >
-                      Jogar melhor lance
+                      {t.playBestMove}
                     </button>
                   )}
                   <button
@@ -1301,7 +1363,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                     }}
                     className="flex items-center gap-1 rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold disabled:opacity-50"
                   >
-                    <Undo2 size={15} /> Voltar lance
+                    <Undo2 size={15} /> {t.undoMove}
                   </button>
                   <button
                     type="button"
@@ -1311,16 +1373,15 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                     }}
                     className="flex items-center gap-1 rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold"
                   >
-                    <X size={15} /> Sair da exploração
+                    <X size={15} /> {t.exitExplore}
                   </button>
                 </div>
               </div>
             ) : ply === 0 ? (
               <div>
-                <h2 className="font-display text-lg font-bold">Posição inicial</h2>
+                <h2 className="font-display text-lg font-bold">{t.initialPosition}</h2>
                 <p className="mt-1 text-sm text-[var(--dim)]">
-                  Avance pelos lances para ver a avaliação de cada posição. A barra ao lado do
-                  tabuleiro mostra quem está melhor: parte clara = brancas.
+{t.initialPositionHint}
                 </p>
                 <ExploreButton onClick={() => void startExplore()} />
               </div>
@@ -1334,16 +1395,16 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                       style={{ backgroundColor: CATEGORY_META[lastReview.category].color, color: CATEGORY_META[lastReview.category].fg }}
                     >
                       {CATEGORY_META[lastReview.category].symbol}{" "}
-                      {CATEGORY_META[lastReview.category].label}
+                      {t.categories[lastReview.category]}
                     </span>
                   )}
                   <span className="text-sm text-[var(--dim)]">
-                    avaliação {formatEval(evals[ply] ?? null)}
+                    {t.evaluationLabel} {formatEval(evals[ply] ?? null, lang)}
                     {game.clocks?.[ply - 1] !== undefined && (
                       <>
                         {" · "}
                         <Clock size={13} className="inline" />{" "}
-                        {formatClock(game.clocks[ply - 1] ?? 0)} restantes
+                        {t.clockRemaining(formatClock(game.clocks[ply - 1] ?? 0))}
                       </>
                     )}
                   </span>
@@ -1354,19 +1415,19 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                   lastReview.category &&
                   ["inaccuracy", "mistake", "blunder"].includes(lastReview.category) && (
                     <p className="mt-2 text-sm">
-                      O motor preferia <strong>{sanPt(lastReview.bestSan)}</strong>
+                      {t.enginePreferred} <strong>{sanFor(lastReview.bestSan, lang)}</strong>
                       {evals[ply - 1] && fens[ply - 1] && (
                         <span className="text-[var(--dim)]">
                           {" "}
-                          — linha: {pvToSanPt(fens[ply - 1] ?? "", evals[ply - 1]?.pv ?? []).join(" ")}
+                          — {t.line} {pvToSan(fens[ply - 1] ?? "", evals[ply - 1]?.pv ?? [], lang).join(" ")}
                         </span>
                       )}
                     </p>
                   )}
                 {ply >= totalPlies && (
                   <p className="mt-2 rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold">
-                    Fim de partida: {game.result}
-                    {game.termination ? ` · ${game.termination}` : ""}
+                    {t.gameOver} {game.result}
+                    {game.termination ? ` · ${translateTermination(game.termination, lang)}` : ""}
                   </p>
                 )}
                 <ExploreButton onClick={() => void startExplore()} />
@@ -1374,10 +1435,10 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
             )}
           </section>
 
-          {/* Momentos decisivos */}
+          {/* Turning points */}
           {analysisDone && turningPoints.length > 0 && (
-            <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label="Momentos decisivos">
-              <h2 className="font-display text-lg font-bold">Momentos decisivos</h2>
+            <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label={t.turningPointsAria}>
+              <h2 className="font-display text-lg font-bold">{t.turningPoints}</h2>
               <ul className="mt-2 divide-y divide-[var(--border)]">
                 {turningPoints.map(({ r, i }) => (
                   <li key={i}>
@@ -1397,9 +1458,11 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                       </span>
                       <span className="font-semibold">{moveLabel(i)}</span>
                       <span className="text-[var(--dim)]">
-                        {infos[i]?.color === "w" ? game.white : game.black} perdeu{" "}
-                        {Math.round(r.winLoss ?? 0)}% de chance de vitória
-                        {r.bestSan ? ` · melhor era ${sanPt(r.bestSan)}` : ""}
+                        {t.lostWinChance(
+                          translatePlayerName(infos[i]?.color === "w" ? game.white : game.black, lang),
+                          Math.round(r.winLoss ?? 0),
+                        )}
+                        {r.bestSan ? ` · ${t.bestWas(sanFor(r.bestSan, lang))}` : ""}
                       </span>
                     </button>
                   </li>
@@ -1408,9 +1471,9 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
             </section>
           )}
 
-          {/* Lista de lances */}
-          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label="Lances da partida">
-            <h2 className="font-display text-lg font-bold">Lances</h2>
+          {/* Move list */}
+          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label={t.gameMovesAria}>
+            <h2 className="font-display text-lg font-bold">{t.moves}</h2>
             <div ref={moveListRef} className="relative mt-2 max-h-72 overflow-y-auto pr-1">
               <ol className="grid grid-cols-[2.2rem_1fr_1fr] items-center gap-y-0.5 text-[15px]">
                 {Array.from({ length: Math.ceil(totalPlies / 2) }, (_, row) => {
@@ -1428,12 +1491,12 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                         data-ply={idx}
                         onClick={() => setPly(idx + 1)}
                         aria-current={active ? "true" : undefined}
-                        aria-label={`Ir para o lance ${moveLabel(idx)}`}
+                        aria-label={t.goToMoveAria(moveLabel(idx))}
                         className={`flex items-center gap-1 rounded-md px-2 py-1 text-left font-medium ${
                           active ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]" : ""
                         }`}
                       >
-                        {sanPt(info.san)}
+                        {sanFor(info.san, lang)}
                         {review?.category &&
                           ["inaccuracy", "mistake", "blunder", "best"].includes(review.category) && (
                             <span
@@ -1463,10 +1526,10 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
             </div>
           </section>
 
-          {/* Anotação e PGN */}
-          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label="Sua anotação">
+          {/* Note and PGN */}
+          <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]" aria-label={t.yourNoteAria}>
             <label htmlFor="anotacao" className="font-display text-lg font-bold">
-              O que aprendi nesta partida
+              {t.whatILearned}
             </label>
             <textarea
               id="anotacao"
@@ -1476,7 +1539,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                 setNoteSaved(false);
               }}
               rows={3}
-              placeholder="Ex.: entreguei o bispo no lance 18 por não ver o garfo de cavalo…"
+              placeholder={t.notePlaceholder}
               className="mt-2 w-full resize-y rounded-xl bg-[var(--bg)] px-3 py-2.5 ring-1 ring-[var(--border)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
             />
             <div className="mt-2 flex flex-wrap gap-2">
@@ -1487,7 +1550,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                 className="flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)] disabled:opacity-60"
               >
                 {noteSaved ? <Check size={16} /> : null}
-                {noteSaved ? "Salvo" : "Salvar anotação"}
+                {noteSaved ? t.saved : t.saveNote}
               </button>
               <button
                 type="button"
@@ -1495,7 +1558,7 @@ function ReviewView({ game, onBack }: { game: GameFull; onBack: () => void }) {
                 className="flex items-center gap-1.5 rounded-xl bg-[var(--surface-alt)] px-4 py-2 font-semibold"
               >
                 {copied ? <Check size={16} /> : <Copy size={16} />}
-                {copied ? "PGN copiado" : "Copiar PGN"}
+                {copied ? t.pgnCopied : t.copyPgn}
               </button>
             </div>
           </section>
@@ -1526,13 +1589,14 @@ function NavButton(props: {
 }
 
 function ExploreButton({ onClick }: { onClick: () => void }) {
+  const { t } = useLang();
   return (
     <button
       type="button"
       onClick={onClick}
       className="mt-3 flex items-center gap-1.5 rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold"
     >
-      <FlaskConical size={15} /> Explorar a partir daqui
+      <FlaskConical size={15} /> {t.exploreFromHere}
     </button>
   );
 }
@@ -1544,11 +1608,12 @@ function EvalBar({
   evaluation: Evaluation | null;
   orientation: "white" | "black";
 }) {
+  const { lang, t } = useLang();
   const win = winPercentWhite(evaluation);
   const whitePct = win === null ? 50 : Math.max(2, Math.min(98, win));
-  const label = formatEval(evaluation);
+  const label = formatEval(evaluation, lang);
   return (
-    <div className="flex w-7 shrink-0 flex-col items-center gap-1" aria-label={`Avaliação ${label}`}>
+    <div className="flex w-7 shrink-0 flex-col items-center gap-1" aria-label={t.evalBarAria(label)}>
       <div className="relative w-5 flex-1 overflow-hidden rounded-md bg-neutral-900 ring-1 ring-black/40">
         <div
           className="absolute left-0 right-0 bg-neutral-100 transition-all duration-500"
@@ -1576,6 +1641,7 @@ function EvalGraph({
   reviews: ReturnType<typeof reviewMoves>;
   onSelect: (ply: number) => void;
 }) {
+  const { t } = useLang();
   const points = evals.map((e, i) => ({ i, win: winPercentWhite(e) }));
   const known = points.filter((p) => p.win !== null);
   if (known.length < 2) return null;
@@ -1590,7 +1656,7 @@ function EvalGraph({
         viewBox={`0 0 ${width} ${height}`}
         className="h-20 w-full cursor-pointer rounded-lg bg-[var(--surface-alt)]"
         role="img"
-        aria-label="Gráfico da avaliação ao longo da partida. Toque para ir a um lance."
+        aria-label={t.evalGraphAria}
         onClick={(e) => {
           const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
           const ratio = (e.clientX - rect.left) / rect.width;
@@ -1613,7 +1679,7 @@ function EvalGraph({
         <line x1={x(ply)} y1={0} x2={x(ply)} y2={height} stroke="currentColor" strokeWidth={1.5} opacity={0.6} />
       </svg>
       <p className="mt-1 text-xs text-[var(--dim)]">
-        Chance de vitória das brancas ao longo da partida · pontos marcados = capivaradas
+        {t.evalGraphCaption}
       </p>
     </div>
   );

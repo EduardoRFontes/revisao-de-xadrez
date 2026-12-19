@@ -1,6 +1,6 @@
-// Conjunto clássico cburnett (o mesmo do Lichess), de Colin M.L. Burnett,
-// licenciado sob GFDL/BSD. SVGs em public/pieces — brancas com
-// preenchimento branco e contorno preto; pretas com preenchimento preto.
+// Classic cburnett piece set (the same as Lichess), by Colin M.L. Burnett,
+// licensed under GFDL/BSD. SVGs in public/pieces — white pieces with white
+// fill and black outline; black pieces with black fill.
 export const PIECE_IMAGES: Record<"w" | "b", Record<string, string>> = {
   w: {
     p: "/pieces/wP.svg",
@@ -20,11 +20,3 @@ export const PIECE_IMAGES: Record<"w" | "b", Record<string, string>> = {
   },
 };
 
-export const PIECE_NAMES_PT: Record<string, string> = {
-  k: "rei",
-  q: "dama",
-  r: "torre",
-  b: "bispo",
-  n: "cavalo",
-  p: "peão",
-};

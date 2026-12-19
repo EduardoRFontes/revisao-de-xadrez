@@ -1,9 +1,9 @@
-// Cliente da API.
+// API client.
 //
-// Buscas nas plataformas e avaliações do motor passam pelo route handler
-// stateless em /api/actions. Perfis salvos, partidas revisadas, análises,
-// anotações e cache de avaliações ficam no localStorage do navegador —
-// sem banco de dados, deploy simples e grátis na Vercel.
+// Platform lookups and engine evaluations go through the stateless route
+// handler at /api/actions. Saved profiles, reviewed games, analyses, notes
+// and the evaluation cache live in the browser's localStorage — no
+// database, simple free deploy on Vercel.
 
 import type {
   AnalyzeChunkResult,
@@ -38,7 +38,7 @@ function writeJson(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // localStorage cheio/indisponível: segue sem persistir.
+    // localStorage full/unavailable: continue without persisting.
   }
 }
 
@@ -85,7 +85,7 @@ function mergeSummary(summary: GameSummary): GameSummary {
   return { ...summary, analyzedCount: merged.analyzedCount, userColor: merged.userColor };
 }
 
-// Se algum jogador da partida é um perfil salvo, marca a cor do usuário.
+// If a player in the game is a saved profile, mark the user's color.
 function applySavedUserColor<T extends GameSummary>(game: T): T {
   if (game.userColor || game.platform === "pgn") return game;
   for (const p of loadProfiles()) {
@@ -104,7 +104,7 @@ async function post<T>(action: string, args: unknown): Promise<T> {
   });
   const data = (await res.json().catch(() => null)) as { error?: string } | null;
   if (!res.ok) {
-    throw new Error(data?.error ?? "Algo deu errado. Tente de novo.");
+    throw new Error(data?.error ?? "err:generic");
   }
   return data as T;
 }
@@ -148,7 +148,7 @@ export const api = {
 
   async openGame(args: { id: number }): Promise<{ game: GameFull }> {
     const stored = loadGames().find((g) => g.id === args.id);
-    if (!stored) throw new Error("Partida não encontrada neste navegador.");
+    if (!stored) throw new Error("err:gameNotStored");
     const game = mergeGame(applySavedUserColor(stored), true);
     return { game };
   },

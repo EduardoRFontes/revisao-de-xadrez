@@ -1,5 +1,6 @@
 import { Chess } from "chess.js";
 import type { Evaluation, GameFull, GameSummary, Profile } from "./types";
+import type { Lang } from "./i18n";
 
 export type { Evaluation, GameFull, GameSummary, Profile };
 
@@ -39,7 +40,7 @@ export function buildGame(moves: string[]): { fens: string[]; infos: MoveInfo[] 
   return { fens, infos };
 }
 
-// SAN em inglês (Nf3, Qxd5) -> notação portuguesa (Cf3, Dxd5).
+// English SAN (Nf3, Qxd5) -> Portuguese notation (Cf3, Dxd5).
 export function sanPt(san: string): string {
   return san.replace(/[KQRBN]/g, (ch) => {
     switch (ch) {
@@ -74,7 +75,11 @@ export function uciToSan(fen: string, uci: string | null): string | null {
   }
 }
 
-export function pvToSanPt(fen: string, pv: string[], max = 6): string[] {
+export function sanFor(san: string, lang: Lang): string {
+  return lang === "pt" ? sanPt(san) : san;
+}
+
+export function pvToSan(fen: string, pv: string[], lang: Lang, max = 6): string[] {
   const chess = new Chess(fen);
   const out: string[] = [];
   for (const uci of pv.slice(0, max)) {
@@ -84,7 +89,7 @@ export function pvToSanPt(fen: string, pv: string[], max = 6): string[] {
         to: uci.slice(2, 4),
         promotion: uci.length > 4 ? uci[4] : undefined,
       });
-      out.push(sanPt(move.san));
+      out.push(sanFor(move.san, lang));
     } catch {
       break;
     }
@@ -92,7 +97,7 @@ export function pvToSanPt(fen: string, pv: string[], max = 6): string[] {
   return out;
 }
 
-// Avaliação -> centipawns equivalentes (perspectiva das brancas), com teto.
+// Evaluation -> equivalent centipawns (White's perspective), capped.
 export function evalCp(e: Evaluation | null): number | null {
   if (!e) return null;
   if (e.mate !== null) {
@@ -101,7 +106,7 @@ export function evalCp(e: Evaluation | null): number | null {
   return e.cp;
 }
 
-// Probabilidade de vitória das brancas (fórmula do Lichess).
+// White's win probability (Lichess formula).
 export function winPercentWhite(e: Evaluation | null): number | null {
   const cp = evalCp(e);
   if (cp === null) return null;
@@ -109,36 +114,36 @@ export function winPercentWhite(e: Evaluation | null): number | null {
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * clamped)) - 1);
 }
 
-export function formatEval(e: Evaluation | null): string {
+export function formatEval(e: Evaluation | null, lang: Lang = "pt"): string {
   if (!e) return "—";
   if (e.mate !== null) return e.mate > 0 ? `#${e.mate}` : `#${e.mate}`;
   if (e.cp === null) return "—";
   if (Math.abs(e.cp) >= 100000) return e.cp > 0 ? "1-0" : "0-1";
   const pawns = e.cp / 100;
-  const text = Math.abs(pawns).toFixed(1).replace(".", ",");
-  return pawns > 0 ? `+${text}` : pawns < 0 ? `-${text}` : "0,0";
+  const text = Math.abs(pawns).toFixed(1).replace(".", lang === "pt" ? "," : ".");
+  return pawns > 0 ? `+${text}` : pawns < 0 ? `-${text}` : lang === "pt" ? "0,0" : "0.0";
 }
 
 export type Category = "best" | "excellent" | "good" | "inaccuracy" | "mistake" | "blunder";
 
+// Chess.com-style colors — only the move classifications are colored;
+// the rest of the site stays black, white and gray. Labels live in i18n.
 export const CATEGORY_META: Record<
   Category,
-  { label: string; symbol: string; color: string; fg: string }
+  { symbol: string; color: string; fg: string }
 > = {
-  // Cores no padrão do Chess.com — só as classificações têm cor;
-  // o resto do site continua preto, branco e cinza.
-  best: { label: "Melhor lance", symbol: "★", color: "#81b64c", fg: "#ffffff" },
-  excellent: { label: "Excelente", symbol: "!", color: "#96bc4b", fg: "#ffffff" },
-  good: { label: "Bom", symbol: "✓", color: "#96af8b", fg: "#ffffff" },
-  inaccuracy: { label: "Imprecisão", symbol: "?!", color: "#f0c15c", fg: "#3d2e00" },
-  mistake: { label: "Erro", symbol: "?", color: "#e58f2a", fg: "#ffffff" },
-  blunder: { label: "Capivarada", symbol: "??", color: "#ca3431", fg: "#ffffff" },
+  best: { symbol: "★", color: "#81b64c", fg: "#ffffff" },
+  excellent: { symbol: "!", color: "#96bc4b", fg: "#ffffff" },
+  good: { symbol: "✓", color: "#96af8b", fg: "#ffffff" },
+  inaccuracy: { symbol: "?!", color: "#f0c15c", fg: "#3d2e00" },
+  mistake: { symbol: "?", color: "#e58f2a", fg: "#ffffff" },
+  blunder: { symbol: "??", color: "#ca3431", fg: "#ffffff" },
 };
 
 export interface MoveReview {
   category: Category | null;
-  winLoss: number | null; // perda de % de vitória de quem jogou
-  bestSan: string | null; // melhor lance segundo o motor (SAN inglês)
+  winLoss: number | null; // win % lost by the player who moved
+  bestSan: string | null; // engine's best move (English SAN)
   isBest: boolean;
 }
 
@@ -188,7 +193,7 @@ export function accuracyFor(reviews: MoveReview[], infos: MoveInfo[], color: "w"
 const PIECE_VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const START_COUNTS: Record<string, number> = { p: 8, n: 2, b: 2, r: 2, q: 1 };
 
-// Peças capturadas por cada lado + vantagem material (em peões, + brancas).
+// Pieces captured by each side + material advantage (in pawns, + White).
 export function capturedPieces(fen: string): {
   byWhite: string[];
   byBlack: string[];
@@ -199,7 +204,7 @@ export function capturedPieces(fen: string): {
   for (const ch of board) {
     if (/[a-zA-Z]/.test(ch)) counts[ch] = (counts[ch] ?? 0) + 1;
   }
-  const byWhite: string[] = []; // peças pretas capturadas
+  const byWhite: string[] = []; // captured black pieces
   const byBlack: string[] = [];
   let diff = 0;
   for (const piece of ["q", "r", "b", "n", "p"]) {
@@ -213,20 +218,10 @@ export function capturedPieces(fen: string): {
   return { byWhite, byBlack, diff };
 }
 
-export const TIME_CLASS_PT: Record<string, string> = {
-  ultraBullet: "Ultra-bullet",
-  bullet: "Bullet",
-  blitz: "Blitz",
-  rapid: "Rápidas",
-  classical: "Clássicas",
-  correspondence: "Correspondência",
-  daily: "Diárias",
-  chess960: "Chess960",
-};
 
-export function formatDate(ms: number | null): string {
+export function formatDate(ms: number | null, lang: Lang = "pt"): string {
   if (!ms) return "";
-  return new Intl.DateTimeFormat("pt-BR", {
+  return new Intl.DateTimeFormat(lang === "pt" ? "pt-BR" : "en-US", {
     day: "2-digit",
     month: "short",
     year: "numeric",

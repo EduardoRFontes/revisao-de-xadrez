@@ -1,6 +1,6 @@
-// Route handler stateless: recebe { action, args } e despacha para a
-// lógica em lib/server.ts (APIs públicas do Lichess/Chess.com e motor).
-// Persistência fica no localStorage do cliente — sem banco de dados.
+// Stateless route handler: receives { action, args } and dispatches to the
+// logic in lib/server.ts (Lichess/Chess.com public APIs and the engine).
+// Persistence lives in the client's localStorage — no database.
 
 import { NextResponse } from "next/server";
 import { analyzeChunk, evalPosition, fetchProfile, resolveInput } from "@/lib/server";
@@ -11,7 +11,7 @@ export const maxDuration = 60;
 
 function asString(v: unknown, max: number): string {
   if (typeof v !== "string" || v.trim().length === 0 || v.length > max) {
-    throw new Error("Dados inválidos.");
+    throw new Error("err:invalidData");
   }
   return v.trim();
 }
@@ -31,7 +31,7 @@ export async function POST(req: Request) {
       case "fetchProfile": {
         const platform = args.platform;
         if (platform !== "lichess" && platform !== "chesscom") {
-          throw new Error("Plataforma inválida.");
+          throw new Error("err:invalidPlatform");
         }
         return NextResponse.json(
           await fetchProfile(platform as Platform, asString(args.username, 60)),
@@ -44,20 +44,20 @@ export async function POST(req: Request) {
           moves.length > 600 ||
           !moves.every((m) => typeof m === "string" && m.length <= 12)
         ) {
-          throw new Error("Lances inválidos.");
+          throw new Error("err:invalidMoves");
         }
         const fromPly = Number(args.fromPly);
         const count = args.count === undefined ? undefined : Number(args.count);
-        if (!Number.isInteger(fromPly) || fromPly < 0) throw new Error("Dados inválidos.");
+        if (!Number.isInteger(fromPly) || fromPly < 0) throw new Error("err:invalidData");
         return NextResponse.json(await analyzeChunk({ moves, fromPly, count }));
       }
       case "evalPosition":
         return NextResponse.json(await evalPosition(asString(args.fen, 120)));
       default:
-        return NextResponse.json({ error: "Ação desconhecida." }, { status: 400 });
+        return NextResponse.json({ error: "err:unknownAction" }, { status: 400 });
     }
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Algo deu errado. Tente de novo.";
+    const message = e instanceof Error ? e.message : "err:generic";
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }

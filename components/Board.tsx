@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { PIECE_IMAGES, PIECE_NAMES_PT } from "@/lib/pieces";
+import { PIECE_IMAGES } from "@/lib/pieces";
+import { DICTS, type Lang } from "@/lib/i18n";
 
 const LIGHT = "#f0f0f0";
 const DARK = "#9a9a9a";
@@ -14,6 +15,7 @@ export interface BoardBadge {
 }
 
 interface BoardProps {
+  lang: Lang;
   fen: string;
   orientation: "white" | "black";
   lastMove: { from: string; to: string } | null;
@@ -54,16 +56,16 @@ function squareCenter(square: string, orientation: "white" | "black"): { x: numb
   return { x: col * 100 + 50, y: row * 100 + 50 };
 }
 
-// Desenhos do usuário, como no Lichess: segurar o botão direito e arrastar
-// desenha uma seta; clique direito numa casa marca um círculo; repetir o
-// mesmo desenho apaga; clique esquerdo limpa tudo. Shift/Alt mudam o tom
-// (o site é preto e branco, então os tons substituem as cores do Lichess).
+// User drawings, like Lichess: hold the right mouse button and drag to
+// draw an arrow; right-click a square to mark a circle; repeating the same
+// drawing erases it; left-click clears everything. Shift/Alt change the
+// shade (the site is black and white, so shades replace Lichess colors).
 type Brush = "preto" | "branco" | "cinza" | "tracejado";
 
 interface UserShape {
   kind: "arrow" | "circle";
   from: string;
-  to: string; // igual a `from` nos círculos
+  to: string; // same as `from` for circles
   brush: Brush;
 }
 
@@ -81,8 +83,8 @@ function brushFromEvent(e: ReactPointerEvent): Brush {
   return "preto";
 }
 
-// Geometria da seta do usuário. Lance de cavalo vira seta em "L", como no
-// Lichess: primeiro o trecho mais longo, depois a virada até a casa final.
+// User arrow geometry. A knight move becomes an "L" arrow, like Lichess:
+// the longer leg first, then the turn into the target square.
 function userArrowGeometry(from: string, to: string, orientation: "white" | "black") {
   const a = squareCenter(from, orientation);
   const b = squareCenter(to, orientation);
@@ -169,6 +171,7 @@ function UserShapeSvg({
 }
 
 export function Board({
+  lang,
   fen,
   orientation,
   lastMove,
@@ -188,7 +191,7 @@ export function Board({
   const [draft, setDraft] = useState<UserShape | null>(null);
   const drawingRef = useRef<{ from: string; brush: Brush } | null>(null);
 
-  // Trocar de posição (navegar nos lances, explorar variação) limpa os desenhos.
+  // Changing position (navigating moves, exploring) clears the drawings.
   useEffect(() => {
     setShapes([]);
     setDraft(null);
@@ -206,7 +209,7 @@ export function Board({
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button === 0) {
-      // Clique esquerdo limpa os desenhos (e segue para a exploração normal).
+      // Left-click clears the drawings (and continues to normal exploration).
       if (shapes.length > 0) setShapes([]);
       return;
     }
@@ -279,7 +282,7 @@ export function Board({
     <div
       className="relative aspect-square w-full touch-manipulation overflow-hidden rounded-lg shadow-lg ring-1 ring-black/30 select-none [container-type:inline-size]"
       role="grid"
-      aria-label="Tabuleiro de xadrez. Segure o botão direito e arraste para desenhar uma seta; clique direito marca uma casa; clique esquerdo limpa os desenhos."
+      aria-label={DICTS[lang].boardAria}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finishDrawing}
@@ -308,7 +311,7 @@ export function Board({
                 role="gridcell"
                 aria-label={
                   piece
-                    ? `${square}, ${PIECE_NAMES_PT[piece.piece] ?? "peça"} ${piece.color === "w" ? "branco" : "preto"}`
+                    ? `${square}, ${DICTS[lang].pieceNames[piece.piece] ?? DICTS[lang].piece} ${piece.color === "w" ? DICTS[lang].whitePiece : DICTS[lang].blackPiece}`
                     : square
                 }
                 onClick={() => onSquareClick(square)}

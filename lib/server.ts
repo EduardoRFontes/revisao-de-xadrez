@@ -1,16 +1,17 @@
-// Revisão de Xadrez — lógica de servidor (route handlers stateless).
+// Chess Review — server logic (stateless route handlers).
 //
-// Fontes reais:
-// - Lichess API pública: perfil, histórico NDJSON e exportação de partida.
-// - Chess.com PubAPI: perfil, stats e arquivos mensais de partidas (PGN).
-//   Link de partida avulsa usa o callback público só para identificar
-//   jogador/data e localizar o PGN no arquivo mensal oficial.
-// - Motor: cloud-eval do Lichess (posições em cache, depth alto) com
-//   fallback para Stockfish.online (depth 14). Cache em memória do
-//   processo; o cache permanente fica no localStorage do cliente.
+// Real data sources:
+// - Lichess public API: profile, NDJSON game history and game export.
+// - Chess.com PubAPI: profile, stats and monthly game archives (PGN).
+//   A single-game link uses the public callback only to identify the
+//   player/date and locate the PGN in the official monthly archive.
+// - Engine: Lichess cloud-eval (cached positions, high depth) with a
+//   Stockfish.online fallback (depth 14). In-process memory cache; the
+//   permanent cache lives in the client's localStorage.
 //
-// Sem banco de dados: perfis, partidas, análises e anotações são
-// guardados no navegador do usuário (ver lib/api.ts).
+// No database: profiles, games, analyses and notes are stored in the
+// user's browser (see lib/api.ts). Errors are thrown as "err:<key>" codes
+// and translated on the client (see lib/i18n.ts).
 
 import { Chess } from "chess.js";
 import type {
@@ -120,7 +121,7 @@ function hashString(s: string): string {
   return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
 }
 
-// Extrai lances em SAN e relógios (segundos restantes) de um PGN.
+// Extract SAN moves and clocks (seconds remaining) from a PGN.
 function parsePgnMoves(pgn: string): { sans: string[]; clocks: number[] } {
   const clocks: number[] = [];
   const clkRe = /\[%clk\s+(\d+):(\d+):([\d.]+)\]/g;
@@ -158,7 +159,7 @@ async function lichessProfile(username: string): Promise<ProfileData | null> {
     `https://lichess.org/api/user/${encodeURIComponent(username)}`,
   );
   if (status === 404) return null;
-  if (status !== 200) throw new Error("O Lichess não respondeu agora. Tente de novo em instantes.");
+  if (status !== 200) throw new Error("err:lichessDown");
   const d = asRecord(data);
   const perfs = asRecord(d.perfs);
   const order = ["bullet", "blitz", "rapid", "classical", "correspondence", "chess960"];
@@ -245,15 +246,15 @@ function lichessGameData(g: Record<string, unknown>, username: string | null): G
     pgn: asString(g.pgn),
     termination:
       status === "mate"
-        ? "Xeque-mate"
+        ? "mate"
         : status === "resign"
-          ? "Desistência"
+          ? "resign"
           : status === "timeout" || status === "outoftime"
-            ? "Tempo esgotado"
+            ? "timeout"
             : status === "stalemate"
-              ? "Afogamento (empate)"
+              ? "stalemate"
               : status === "draw"
-                ? "Empate"
+                ? "draw"
                 : null,
     userColor:
       lower && white.name.toLowerCase() === lower
@@ -270,7 +271,7 @@ async function lichessGames(username: string, max = 50): Promise<GameData[]> {
     { headers: { ...UA, Accept: "application/x-ndjson" }, signal: AbortSignal.timeout(30000) },
   );
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error("Não consegui buscar as partidas no Lichess agora.");
+  if (!res.ok) throw new Error("err:lichessGamesFailed");
   const text = await res.text();
   const games: GameData[] = [];
   for (const line of text.split("\n")) {
@@ -279,7 +280,7 @@ async function lichessGames(username: string, max = 50): Promise<GameData[]> {
       const parsed = lichessGameData(asRecord(JSON.parse(line)), username);
       if (parsed && parsed.moves.length > 0) games.push(parsed);
     } catch {
-      // linha inválida: ignora
+      // invalid line: skip
     }
   }
   return games;
@@ -290,18 +291,18 @@ async function lichessSingleGame(id: string): Promise<GameData> {
     `https://lichess.org/game/export/${encodeURIComponent(id)}?pgnInJson=true&opening=true`,
     { Accept: "application/json" },
   );
-  if (status === 404) throw new Error("Não achei essa partida no Lichess. Confira o link.");
-  if (status !== 200) throw new Error("O Lichess não respondeu agora. Tente de novo em instantes.");
+  if (status === 404) throw new Error("err:lichessGameNotFound");
+  if (status !== 200) throw new Error("err:lichessDown");
   const g = asRecord(data);
   const gameStatus = asString(g.status) ?? "";
   if (gameStatus === "started" || gameStatus === "created") {
     throw new Error(
-      "Essa partida ainda está em andamento. A revisão só funciona depois que ela termina.",
+      "err:gameInProgress",
     );
   }
   const parsed = lichessGameData(g, null);
   if (!parsed || parsed.moves.length === 0) {
-    throw new Error("Essa partida não tem lances para revisar (cancelada ou variante não suportada).");
+    throw new Error("err:gameNoMoves");
   }
   return parsed;
 }
@@ -315,7 +316,7 @@ async function chesscomProfile(username: string): Promise<ProfileData | null> {
   ]);
   if (profileRes.status === 404) return null;
   if (profileRes.status !== 200) {
-    throw new Error("O Chess.com não respondeu agora. Tente de novo em instantes.");
+    throw new Error("err:chesscomDown");
   }
   const d = asRecord(profileRes.data);
   const stats = asRecord(statsRes.data);
@@ -445,11 +446,11 @@ async function chesscomGames(username: string, max = 50): Promise<GameData[]> {
     `https://api.chess.com/pub/player/${encodeURIComponent(username.toLowerCase())}/games/archives`,
   );
   if (status === 404) return [];
-  if (status !== 200) throw new Error("Não consegui buscar as partidas no Chess.com agora.");
+  if (status !== 200) throw new Error("err:chesscomGamesFailed");
   const archives = asRecord(data).archives;
   const urls = Array.isArray(archives) ? (archives as string[]) : [];
   const collected: GameData[] = [];
-  // Meses mais recentes primeiro, até juntar o suficiente.
+  // Most recent months first, until enough games are gathered.
   for (const url of [...urls].reverse()) {
     if (collected.length >= max) break;
     const { status: s2, data: d2 } = await fetchJson(url);
@@ -480,10 +481,10 @@ async function chesscomSingleGame(id: string, kind: "live" | "daily"): Promise<G
     finished = game.isFinished === true;
     break;
   }
-  if (!headers) throw new Error("Não achei essa partida no Chess.com. Confira o link.");
+  if (!headers) throw new Error("err:chesscomGameNotFound");
   if (!finished) {
     throw new Error(
-      "Essa partida ainda está em andamento. A revisão só funciona depois que ela termina.",
+      "err:gameInProgress",
     );
   }
   const white = asString(headers.White);
@@ -500,18 +501,18 @@ async function chesscomSingleGame(id: string, kind: "live" | "daily"): Promise<G
     }
   }
   throw new Error(
-    "Achei a partida, mas não consegui baixar os lances dela. Cole o link do seu perfil e escolha a partida no histórico.",
+    "err:chesscomMovesFailed",
   );
 }
 
-// ---------- PGN colado ----------
+// ---------- pasted PGN ----------
 
 function pgnGameData(pgn: string): GameData {
   const { sans, clocks } = parsePgnMoves(pgn);
   if (sans.length === 0) {
-    throw new Error("Não encontrei lances nesse PGN. Confira o texto colado.");
+    throw new Error("err:pgnNoMoves");
   }
-  // Valida os lances; corta no primeiro inválido.
+  // Validate the moves; stop at the first invalid one.
   const chess = new Chess();
   const valid: string[] = [];
   for (const san of sans) {
@@ -522,7 +523,7 @@ function pgnGameData(pgn: string): GameData {
       break;
     }
   }
-  if (valid.length === 0) throw new Error("Os lances desse PGN não são válidos.");
+  if (valid.length === 0) throw new Error("err:pgnInvalidMoves");
   const dateStr = pgnHeader(pgn, "Date") ?? pgnHeader(pgn, "UTCDate");
   let playedAt: number | null = null;
   if (dateStr) {
@@ -573,7 +574,7 @@ async function fetchEval(fen: string): Promise<Evaluation> {
     return { cp: 0, mate: null, best: null, pv: [], depth: null, source: "terminal" };
   }
 
-  // 1) Cloud eval do Lichess (posições já analisadas, depth alto).
+  // 1) Lichess cloud eval (already-analyzed positions, high depth).
   try {
     const { status, data } = await fetchJson(
       `https://lichess.org/api/cloud-eval?fen=${encodeURIComponent(fen)}&multiPv=1`,
@@ -605,7 +606,7 @@ async function fetchEval(fen: string): Promise<Evaluation> {
   );
   const d = asRecord(data);
   if (status !== 200 || d.success !== true) {
-    throw new Error("O motor não respondeu para essa posição.");
+    throw new Error("err:engineNoAnswer");
   }
   const bestRaw = asString(d.bestmove) ?? "";
   const best = bestRaw.replace(/^bestmove\s+/, "").split(/\s+/)[0] ?? null;
@@ -651,7 +652,7 @@ function positionsFen(moves: string[]): string[] {
   return fens;
 }
 
-// ---------- entrada do usuário ----------
+// ---------- user input ----------
 
 type ParsedInput =
   | { kind: "profile"; platform: Platform; username: string }
@@ -662,7 +663,7 @@ type ParsedInput =
 
 function parseInput(raw: string): ParsedInput {
   const input = raw.trim();
-  if (!input) throw new Error("Cole um link, um usuário ou um PGN para começar.");
+  if (!input) throw new Error("err:emptyInput");
 
   const looksLikePgn =
     input.includes("[Event") ||
@@ -681,7 +682,7 @@ function parseInput(raw: string): ParsedInput {
     try {
       url = new URL(urlText);
     } catch {
-      throw new Error("Esse link não parece válido. Confira e tente de novo.");
+      throw new Error("err:invalidLink");
     }
     const host = url.hostname.replace(/^www\./, "");
     const parts = url.pathname.split("/").filter(Boolean);
@@ -698,7 +699,7 @@ function parseInput(raw: string): ParsedInput {
       if (parts[0] && /^[A-Za-z0-9]{12}$/.test(parts[0])) {
         return { kind: "lichessGame", id: parts[0].slice(0, 8) };
       }
-      throw new Error("Não reconheci esse link do Lichess. Use o link do perfil ou da partida.");
+      throw new Error("err:unknownLichessLink");
     }
     if (host === "chess.com") {
       if ((parts[0] === "member" || parts[0] === "players") && parts[1]) {
@@ -710,7 +711,7 @@ function parseInput(raw: string): ParsedInput {
       if ((parts[0] === "live" || parts[0] === "daily") && parts[1] === "game" && parts[2]) {
         return { kind: "chesscomGame", id: parts[2], gameKind: parts[0] };
       }
-      throw new Error("Não reconheci esse link do Chess.com. Use o link do perfil ou da partida.");
+      throw new Error("err:unknownChesscomLink");
     }
   }
 
@@ -718,15 +719,15 @@ function parseInput(raw: string): ParsedInput {
     return { kind: "username", username: input };
   }
   throw new Error(
-    "Não entendi a entrada. Cole o link do perfil/partida do Lichess ou Chess.com, seu usuário, ou um PGN.",
+    "err:unknownInput",
   );
 }
 
 
-// ---------- conversão para a API ----------
+// ---------- conversion for the API ----------
 
-// IDs numéricos estáveis derivados da plataforma + id externo, para o
-// cliente guardar perfis/partidas no localStorage sem banco.
+// Stable numeric IDs derived from platform + external id, so the client
+// can store profiles/games in localStorage without a database.
 function numericId(seed: string): number {
   let h = 2166136261;
   for (let i = 0; i < seed.length; i++) {
@@ -793,9 +794,7 @@ export async function fetchProfile(
     platform === "lichess" ? await lichessProfile(username) : await chesscomProfile(username);
   if (!profileData) {
     throw new Error(
-      platform === "lichess"
-        ? `Não achei o usuário "${username}" no Lichess.`
-        : `Não achei o usuário "${username}" no Chess.com.`,
+      `err:userNotFoundPlatform|${username}|${platform === "lichess" ? "Lichess" : "Chess.com"}`,
     );
   }
   const gamesData =
@@ -823,14 +822,14 @@ export async function resolveInput(input: string): Promise<ResolveResult> {
     return { ...empty, kind: "game", game: toFull(data) };
   }
 
-  // Usuário solto: procura nas duas plataformas.
+  // Bare username: look it up on both platforms.
   const [lichess, chesscom] = await Promise.all([
     lichessProfile(parsed.username).catch(() => null),
     chesscomProfile(parsed.username).catch(() => null),
   ]);
   if (!lichess && !chesscom) {
     throw new Error(
-      `Não achei "${parsed.username}" nem no Lichess nem no Chess.com. Confira o usuário ou cole o link do perfil.`,
+      `err:userNotFoundAnywhere|${parsed.username}`,
     );
   }
   if (lichess && chesscom) {
@@ -845,7 +844,7 @@ export async function resolveInput(input: string): Promise<ResolveResult> {
     return { ...empty, kind: "choose", candidates: [candidate(lichess), candidate(chesscom)] };
   }
   const only = lichess ?? chesscom;
-  if (!only) throw new Error("Não achei esse usuário.");
+  if (!only) throw new Error("err:userNotFound");
   const { profile, games } = await fetchProfile(only.platform, only.username);
   return { ...empty, kind: "profile", profile, games };
 }
@@ -880,7 +879,7 @@ export async function evalPosition(fen: string): Promise<{ evaluation: Evaluatio
   try {
     new Chess(fen);
   } catch {
-    throw new Error("Posição inválida.");
+    throw new Error("err:invalidPosition");
   }
   return { evaluation: await getEvalCached(fen) };
 }

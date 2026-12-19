@@ -1,42 +1,56 @@
-# Revisão de Xadrez
+# Chess Review
 
-Revise suas partidas do **Lichess** e do **Chess.com** lance a lance, com
-análise do motor Stockfish: barra de avaliação, seta do melhor lance,
-classificação de cada lance (melhor, excelente, imprecisão, erro,
-capivarada), precisão de cada lado, gráfico da partida, momentos
-decisivos, exploração de variações e setas/círculos desenháveis com o
-botão direito no tabuleiro (como no Lichess).
+Review your **Lichess** and **Chess.com** games move by move, with
+Stockfish engine analysis: evaluation bar, best-move arrow, move
+classification (best, excellent, inaccuracy, mistake, blunder), accuracy
+for each side, game graph, turning points, variation exploration, and
+right-click arrows/circles you can draw on the board (like Lichess).
 
-Interface em preto e branco, fonte Roboto, peças clássicas cburnett
-(Colin M.L. Burnett, GFDL/BSD).
+Black-and-white interface (Chess.com-style colors only on the move
+classifications), Roboto font, classic cburnett pieces (Colin M.L.
+Burnett, GFDL/BSD).
 
-## Como funciona
+**Languages:** visitors in Brazil get Portuguese; everywhere else the
+site is in English (detected from Vercel's geolocation header, with the
+browser language as fallback). A PT/EN switcher in the interface lets
+anyone override the detection — the choice is saved in the browser.
 
-- Cole o link do seu perfil ou de uma partida do Lichess/Chess.com, só o
-  seu usuário, ou um PGN. Os dados vêm das APIs públicas das plataformas —
-  sem senha e sem login.
-- O motor usa a cloud-eval do Lichess quando a posição já foi analisada e
-  o Stockfish.online (depth 14) como fallback.
-- **Sem banco de dados**: perfis salvos, partidas revisadas, análises,
-  anotações e cache de avaliações ficam no `localStorage` do navegador.
-  O servidor (route handler em `app/api/actions`) é stateless, só busca
-  dados e avaliações.
+## How it works
 
-## Rodar localmente
+- Paste the link to your profile or a game from Lichess/Chess.com, just
+  your username, or a PGN. Data comes from the platforms' public APIs —
+  no password and no login.
+- The engine uses Lichess cloud-eval when the position has already been
+  analyzed, with Stockfish.online (depth 14) as fallback.
+- **No database**: saved profiles, reviewed games, analyses, notes and
+  the evaluation cache live in the browser's `localStorage`. The server
+  (route handler in `app/api/actions`) is stateless — it only fetches
+  data and evaluations.
+
+## Run locally
 
 ```bash
 npm install
 npm run dev
 ```
 
-Abra http://localhost:3000.
+Open http://localhost:3000.
 
-## Estrutura
+## Deploy on Vercel
 
-- `app/` — Next.js App Router (página, layout, route handler da API)
-- `components/App.tsx` — telas (inicial, perfil, revisão)
-- `components/Board.tsx` — tabuleiro interativo com setas/marcações
-- `lib/server.ts` — APIs do Lichess/Chess.com e motor (servidor)
-- `lib/api.ts` — cliente + persistência em localStorage
-- `lib/chess-utils.ts` — classificação de lances, precisão, formatação
-- `public/pieces/` — SVGs das peças cburnett
+1. Push this code to a GitHub repository (files at the root).
+2. On Vercel, **Add New → Project** and import the repository.
+3. Vercel detects Next.js automatically — nothing to configure: no
+   environment variables, no database, the free Hobby plan is enough.
+4. **Deploy**. Done.
+
+## Structure
+
+- `app/` — Next.js App Router (page, layout, API route handler)
+- `components/App.tsx` — screens (home, profile, review)
+- `components/Board.tsx` — interactive board with arrows/markings
+- `lib/server.ts` — Lichess/Chess.com APIs and engine (server)
+- `lib/api.ts` — client + localStorage persistence
+- `lib/i18n.ts` — Portuguese/English translations and language detection
+- `lib/chess-utils.ts` — move classification, accuracy, formatting
+- `public/pieces/` — cburnett piece SVGs

@@ -1,5 +1,4 @@
-// Tipos compartilhados entre cliente e servidor (antes inferidos dos
-// schemas zod das actions do Space; agora explícitos).
+// Types shared between client and server.
 
 export type Platform = "lichess" | "chesscom";
 
@@ -24,7 +23,7 @@ export interface Profile {
 
 export interface Evaluation {
   cp: number | null; // centipawns, perspectiva das brancas
-  mate: number | null; // mate em N, sinal = quem dá mate (+ brancas)
+  mate: number | null; // mate in N, sign = who mates (+ White)
   best: string | null; // UCI, ex.: "e2e4"
   pv: string[];
   depth: number | null;

@@ -4,9 +4,9 @@ import "./globals.css";
 import { Providers } from "./providers";
 
 export const metadata: Metadata = {
-  title: "Revisão de Xadrez",
+  title: "Chess Review · Revisão de Xadrez",
   description:
-    "Revise suas partidas do Lichess e do Chess.com lance a lance, com análise do motor Stockfish.",
+    "Review your Lichess and Chess.com games move by move with Stockfish engine analysis. Revise suas partidas lance a lance.",
 };
 
 export const viewport: Viewport = {

@@ -1,1 +1,28 @@
-{"dependencies":{"@tanstack/react-query":"^5.62.0","chess.js":"^1.0.0","lucide-react":"^0.469.0","next":"^15.1.0","react":"^19.0.0","react-dom":"^19.0.0"},"devDependencies":{"@tailwindcss/postcss":"^4.0.0","@types/node":"^22.0.0","@types/react":"^19.0.0","@types/react-dom":"^19.0.0","tailwindcss":"^4.0.0","typescript":"^5.7.0"},"name":"revisao-de-xadrez","private":true,"scripts":{"build":"next build","dev":"next dev","lint":"next lint","start":"next start"},"version":"1.0.0"}
+{
+  "dependencies": {
+    "@tanstack/react-query": "^5.62.0",
+    "chess.js": "^1.0.0",
+    "lucide-react": "^0.469.0",
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.0"
+  },
+  "name": "revisao-de-xadrez",
+  "private": true,
+  "scripts": {
+    "build": "next build",
+    "dev": "next dev",
+    "lint": "next lint",
+    "start": "next start"
+  },
+  "version": "1.0.0",
+  "description": "Review your Lichess and Chess.com games move by move with Stockfish engine analysis. Portuguese in Brazil, English everywhere else."
+}
