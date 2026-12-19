@@ -36,14 +36,6 @@ npm run dev
 
 Open http://localhost:3000.
 
-## Deploy on Vercel
-
-1. Push this code to a GitHub repository (files at the root).
-2. On Vercel, **Add New → Project** and import the repository.
-3. Vercel detects Next.js automatically — nothing to configure: no
-   environment variables, no database, the free Hobby plan is enough.
-4. **Deploy**. Done.
-
 ## Structure
 
 - `app/` — Next.js App Router (page, layout, API route handler)
