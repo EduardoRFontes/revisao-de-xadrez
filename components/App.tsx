@@ -1606,7 +1606,7 @@ function EvalGraph({
               cx={x(i + 1)}
               cy={y(winPercentWhite(evals[i + 1] ?? null) ?? 50)}
               r={5}
-              fill="var(--text)" stroke="var(--surface)" strokeWidth={1.5}
+              fill={CATEGORY_META.blunder.color} stroke="var(--surface)" strokeWidth={1.5}
             />
           ) : null,
         )}

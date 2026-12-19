@@ -125,12 +125,14 @@ export const CATEGORY_META: Record<
   Category,
   { label: string; symbol: string; color: string; fg: string }
 > = {
-  best: { label: "Melhor lance", symbol: "★", color: "#111111", fg: "#ffffff" },
-  excellent: { label: "Excelente", symbol: "!", color: "#333333", fg: "#ffffff" },
-  good: { label: "Bom", symbol: "✓", color: "#595959", fg: "#ffffff" },
-  inaccuracy: { label: "Imprecisão", symbol: "?!", color: "#a6a6a6", fg: "#111111" },
-  mistake: { label: "Erro", symbol: "?", color: "#d9d9d9", fg: "#111111" },
-  blunder: { label: "Capivarada", symbol: "??", color: "#ffffff", fg: "#111111" },
+  // Cores no padrão do Chess.com — só as classificações têm cor;
+  // o resto do site continua preto, branco e cinza.
+  best: { label: "Melhor lance", symbol: "★", color: "#81b64c", fg: "#ffffff" },
+  excellent: { label: "Excelente", symbol: "!", color: "#96bc4b", fg: "#ffffff" },
+  good: { label: "Bom", symbol: "✓", color: "#96af8b", fg: "#ffffff" },
+  inaccuracy: { label: "Imprecisão", symbol: "?!", color: "#f0c15c", fg: "#3d2e00" },
+  mistake: { label: "Erro", symbol: "?", color: "#e58f2a", fg: "#ffffff" },
+  blunder: { label: "Capivarada", symbol: "??", color: "#ca3431", fg: "#ffffff" },
 };
 
 export interface MoveReview {
